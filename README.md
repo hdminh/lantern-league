@@ -60,7 +60,7 @@ Pushing to `main` publishes the second kind on GitHub Pages, see `.github/workfl
 | A | Long pass, cross | Slide tackle |
 | W | Through ball | Keeper rushes out |
 | D | Shoot | Hold to press |
-| C | Shield | Jockey |
+| C | Shield, stop a pass dead | Jockey |
 | Q | Modifier | Hold for second-man press |
 | Space | | Standing tackle |
 | Z | Modifier | |
@@ -68,6 +68,24 @@ Pushing to `main` publishes the second kind on GitHub Pages, see `.github/workfl
 
 Combos: Q+W lofted through ball, Z+D finesse shot, Q+D chip, Z+W one-two. Esc opens the menu.
 Hold a kick key for more power and release it to kick.
+
+Skill moves depend on the direction and on your speed:
+
+| Keys | Standing or slow | Running |
+|---|---|---|
+| Shift + forward | Stepovers | Stepovers, at a sprint knock it past |
+| Shift + diagonal | Body feint | Body feint |
+| Shift + sideways | Foot to foot | Roulette |
+| Shift + back | Drag back | Cruyff turn |
+| Shift + Z + arrow, not back | Elastico | Elastico |
+| Shift + Q + arrow, forward or diagonal | Rainbow flick | Rainbow flick |
+| Hold D, press S | Fake shot | Fake shot |
+
+Directions count from where the player faces. For sideways and back, let go of the old arrow and press Shift with the new
+one at once. The player slows down quickly, and then he does the slow move. Hold Z or Q before the rest. After a fake shot
+he leaves along the arrows.
+
+Press an arrow as the ball arrives to take it that way with the first touch, with E at a sprint. Hold C to stop it dead.
 
 Control jumps to the receiver when you pass. S switches to the best-placed defender, and a small ring marks who is next.
 Automatic switching can be turned off in Settings.
@@ -87,5 +105,5 @@ Automatic switching can be turned off in Settings.
 - `shared/engine` is the match simulation. It runs at 60 Hz, is deterministic, and is the same code on the server and in the browser.
 - `server` owns online matches. Clients send only their pressed keys and predict their own side.
 - `client` holds rendering, interface, input and sound.
-- `docs/DESIGN.md` describes scope, rules, controls and the visual direction.
+- `docs/DESIGN.md` describes scope, rules, controls and the visual direction. `docs/PHYSICS.md` describes how ball and players move.
 - `npm run build` also writes `licenses.txt` with the licences of the bundled libraries and fonts. Settings links to it.

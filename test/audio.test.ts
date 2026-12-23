@@ -3,7 +3,7 @@ import type { BallState, EventType, GameState, MatchEvent, Phase } from '../shar
 import { createAudio } from '../client/src/audio/index.ts';
 import { createShotWatcher, easeTension, tensionTarget } from '../client/src/audio/crowd.ts';
 import { createMixer } from '../client/src/audio/mixer.ts';
-import { kick, whistle, whistleLength } from '../client/src/audio/sounds.ts';
+import { kick, touch, whistle, whistleLength } from '../client/src/audio/sounds.ts';
 
 /* ------------------------- Strict fake Web Audio ------------------------- */
 
@@ -451,15 +451,42 @@ describe('events', () => {
     expect(roar(-1)).toBeGreaterThan(roar(1));
   });
 
+  /** Loudness of the one voice that a recipe plays on the match bus. */
+  const level = (recipe: typeof kick, power: number): number => {
+    const ctx = new FakeContext();
+    const mixer = createMixer(ctx as unknown as BaseAudioContext);
+    const matchBus = mixer.bus('match') as unknown as FakeNode;
+    recipe(mixer, power);
+    return ctx.nodes.find((n): n is FakeGain => n instanceof FakeGain && n.outputs.has(matchBus))!.gain.settled;
+  };
+
   it('scales the kick with power', () => {
-    const level = (power: number): number => {
-      const ctx = new FakeContext();
-      const mixer = createMixer(ctx as unknown as BaseAudioContext);
-      const matchBus = mixer.bus('match') as unknown as FakeNode;
-      kick(mixer, power);
-      return ctx.nodes.find((n): n is FakeGain => n instanceof FakeGain && n.outputs.has(matchBus))!.gain.settled;
-    };
-    expect(level(1)).toBeGreaterThan(level(0.2) * 1.5);
+    expect(level(kick, 1)).toBeGreaterThan(level(kick, 0.2) * 1.5);
+  });
+
+  it('keeps the hardest dribble touch far below the softest kick', () => {
+    expect(level(touch, 1)).toBeGreaterThan(level(touch, 0));
+    expect(level(touch, 1)).toBeLessThan(level(kick, 0) * 0.5);
+  });
+
+  it('still plays a kick right after a dribble touch', () => {
+    const { audio, ctx } = unlocked();
+    audio.onEvent(event('touch'), 0);
+    const before = ctx.oneShots().length;
+    ctx.advance(1 / 60);
+    audio.onEvent(event('kick'), 0);
+    expect(ctx.oneShots().length).toBeGreaterThan(before);
+  });
+
+  it('drops some of the touches when they come in a quick burst', () => {
+    const { audio, ctx } = unlocked();
+    const starts = (): number => new Set(ctx.oneShots().map((s) => s.startAt)).size;
+    for (let i = 0; i < 60; i++) {
+      audio.onEvent(event('touch'), 0);
+      ctx.advance(1 / 60);
+    }
+    expect(starts()).toBeGreaterThan(3);
+    expect(starts()).toBeLessThan(9);
   });
 });
 
@@ -526,6 +553,19 @@ describe('voices', () => {
     ctx.advance(10);
     expect(mixer.activeVoices).toBe(0);
     expect(ctx.oneShots().every((s) => s.outputs.size === 0)).toBe(true);
+  });
+
+  it('never lets a dribble touch push out another sound', () => {
+    const ctx = new FakeContext();
+    const mixer = createMixer(ctx as unknown as BaseAudioContext);
+    for (let i = 0; i < 24; i++) {
+      mixer.play({ name: `bounce-${i}`, bus: 'match', priority: 1, level: 1 }, (k) => {
+        k.tone('sine', 200, 100, { peak: 1, attack: 0.01, release: 5 });
+      });
+    }
+    const before = ctx.oneShots().length;
+    touch(mixer, 1);
+    expect(ctx.oneShots()).toHaveLength(before);
   });
 
   it('frees a voice whose ended event never fires', () => {

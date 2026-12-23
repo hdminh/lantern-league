@@ -179,7 +179,7 @@ export function resolveLoose(px: number, py: number, pz: number): void {
     const d = segDist(p.x, p.z, px, pz, b.x, b.z);
     const body = d < BODY + BALL_R && Math.min(b.y, py) < 1.8 && speed > 8;
     if (!body) {
-      if (p.act === Act.Slide || p.act === Act.StandTackle) continue;
+      if (p.act === Act.Slide || p.act === Act.StandTackle || (p.act === Act.Stumble && !free(p))) continue;
       if (d > (b.y < 0.9 ? 0.8 : b.y < 1.6 ? 0.62 : 0.72)) continue;
       const rel = len(b.vx - p.vx, b.vz - p.vz);
       // An opponent has to see it coming. One roll per kick and player, so a ball passing close by is not rolled every tick.
@@ -232,7 +232,7 @@ function touch(p: PlayerState): void {
   const rel = len(b.vx - p.vx, b.vz - p.vz);
   const lastSide = b.lastTouch < 0 ? -1 : b.lastTouch < 11 ? 0 : 1;
   const m = s.sides[p.side];
-  if (!free(p) && p.act !== Act.Kick && p.act !== Act.Stumble) {
+  if (!free(p) && p.act !== Act.Kick) {
     rebound(p);
     return;
   }

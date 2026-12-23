@@ -210,7 +210,7 @@ function attackControl(me: PlayerState, held: number, press: number, on: number)
   const onBall = s.ball.owner === me.id;
   me.stance = onBall && (on & Key.Shield) !== 0 && me.act !== Act.GkHold ? 1 : 0;
 
-  if (onBall && (on & Key.Skill) !== 0 && d.any && me.coolT <= 0 && free(me) && me.act !== Act.GkHold) {
+  if (onBall && atFeet(me) && (on & Key.Skill) !== 0 && d.any && me.coolT <= 0 && free(me) && me.act !== Act.GkHold) {
     // Either key may come second: Shift then arrow, or arrow then Shift.
     if ((press & (Key.Skill | DIR_MASK)) !== 0) startSkill(me, Math.atan2(d.z, d.x), on & MODS);
   }

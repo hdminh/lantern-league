@@ -1,8 +1,9 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { KICK_DUR, KICK_WINDUP } from '../../../shared/constants.ts';
-import { Act } from '../../../shared/types.ts';
+import { GOAL_H, GRAVITY, KICK_DUR, KICK_WINDUP } from '../../../shared/constants.ts';
+import { Act, isSkill } from '../../../shared/types.ts';
 import type { GameState, Kit, MatchConfig, PlayerInfo, PlayerState } from '../../../shared/types.ts';
+import { handsAt } from '../../../shared/engine/keeper.ts';
 import { getTeam } from '../../../shared/teams.ts';
 
 /*
@@ -28,6 +29,8 @@ const SHOULDER_Y = 0.42;
 const NECK_Y = 0.49;
 const UPPER_ARM = 0.27;
 const FOREARM = 0.25;
+/** From the elbow to the middle of the hand. */
+const HAND = FOREARM + 0.035;
 
 /* ----------------------------- Small helpers ----------------------------- */
 
@@ -70,7 +73,9 @@ const ARM_L = 11; // flex (forward), abduct (outward), twist (inward), elbow
 const ARM_R = 15;
 const LEG_L = 19; // flex (forward), abduct (outward), knee, ankle (+ is toe down)
 const LEG_R = 23;
-const CHANNELS = 27;
+const TURN_L = 27; // foot, + is toes outward
+const TURN_R = 28;
+const CHANNELS = 29;
 
 const MIRROR_SIGN = [HX_, ROLL, YAW, T_ROLL, T_TWIST, N_YAW] as const;
 
@@ -84,6 +89,9 @@ function mirror(p: Pose): void {
     p[LEG_L + i] = p[LEG_R + i];
     p[LEG_R + i] = l;
   }
+  const turn = p[TURN_L];
+  p[TURN_L] = p[TURN_R];
+  p[TURN_R] = turn;
 }
 
 function limb(p: Pose, at: number, a: number, b: number, c: number, d: number): void {
@@ -128,6 +136,152 @@ function plant(p: Pose, side: 1 | -1, x: number, y: number, z: number, footPitch
   limb(p, side === 1 ? LEG_L : LEG_R, flex, side * Math.atan2(tx, -ty), knee, footPitch + flex - knee - p[PITCH]);
 }
 
+/** plant() with a weight: 0 leaves the leg as it is, 1 puts the foot there. turn opens the foot outwards. */
+function footing(p: Pose, side: 1 | -1, x: number, y: number, z: number, pitch: number, w: number, turn = 0): void {
+  if (w <= 0) return;
+  const leg = side === 1 ? LEG_L : LEG_R;
+  const foot = side === 1 ? TURN_L : TURN_R;
+  const was = p.slice(leg, leg + 4);
+  plant(p, side, x, y, z, pitch);
+  for (let i = 0; i < 4; i++) p[leg + i] = mix(was[i], p[leg + i], w);
+  p[foot] = mix(p[foot], turn, w);
+}
+
+/**
+ * Bring one foot to the ball and leave the rest of the pose alone. The ankle stops `behind` the ball and `beside` it on
+ * the foot's own side, with the sole at height up. With turn the inside of the foot meets the ball.
+ */
+function footToBall(p: Pose, side: 1 | -1, ball: THREE.Vector3, w: number, up: number, behind: number, beside = 0, turn = 0, pitch = 0): void {
+  const x = clamp(ball.x + side * beside, side * HIP_X - 0.5, side * HIP_X + 0.5);
+  footing(p, side, x, up, clamp(ball.z - behind, -0.55, 0.62), pitch, w, turn);
+}
+
+const at = new THREE.Vector3();
+const bent = new THREE.Vector3();
+const side3 = new THREE.Vector3();
+const euler = new THREE.Euler();
+const spin = new THREE.Quaternion();
+
+/** Euler angles of the body and the torso, in the order the rig uses. */
+const bodyTurn = (p: Pose) => euler.set(p[PITCH], p[YAW], p[ROLL], 'YXZ');
+const torsoTurn = (p: Pose) => euler.set(p[T_PITCH], p[T_TWIST], p[T_ROLL], 'YXZ');
+
+/** Two-bone IK for an arm. Puts the middle of one hand at a point in root space, elbow out and down. */
+function reach(p: Pose, side: 1 | -1, x: number, y: number, z: number): void {
+  at.set(x - p[HX_], y - p[HY_], z - p[HZ_]).applyQuaternion(spin.setFromEuler(bodyTurn(p)).invert());
+  at.y -= TORSO_Y;
+  at.applyQuaternion(spin.setFromEuler(torsoTurn(p)).invert());
+  at.x -= side * SHOULDER_X;
+  at.y -= SHOULDER_Y;
+  const far = clamp(at.length(), 0.14, UPPER_ARM + HAND - 0.003);
+  at.normalize();
+  const elbow = Math.acos(clamp((far * far - UPPER_ARM * UPPER_ARM - HAND * HAND) / (2 * UPPER_ARM * HAND), -1, 1));
+  /** Between the upper arm and the straight line to the hand. */
+  const lag = Math.atan2(HAND * Math.sin(elbow), UPPER_ARM + HAND * Math.cos(elbow));
+  // Overhead the elbows come round to the front.
+  const over = Math.max(0, at.y);
+  bent.set(side * 0.2 * (1 - over), -0.6, -0.5 + 1.5 * over);
+  bent.addScaledVector(at, -bent.dot(at)).normalize();
+  side3.crossVectors(at, bent);
+  // Rows of the arm's rotation matrix that the Euler angles are read from.
+  const c = Math.cos(lag);
+  const s = Math.sin(lag);
+  let flex = -Math.atan2(-c * at.z - s * bent.z, s * at.z - c * bent.z);
+  let turn = Math.asin(clamp(-side3.z, -1, 1));
+  let out = Math.atan2(side3.y, side3.x);
+  if (Math.abs(out) > Math.PI / 2) {
+    // The same rotation, written as an arm raised to the front like in all other poses. That blends better.
+    out -= Math.sign(out) * Math.PI;
+    turn = wrap(Math.PI - turn);
+    flex = wrap(flex + Math.PI);
+  }
+  if (flex < -1.7) flex += 2 * Math.PI;
+  limb(p, side === 1 ? ARM_L : ARM_R, flex, side * out, -side * turn, elbow);
+}
+
+/** What the gloves have to touch: a point in root space, and how much the arms obey. */
+interface Grab {
+  point: THREE.Vector3;
+  w: number;
+}
+
+/** Half the gap between the gloves. A ball fits in. */
+const GLOVES = 0.095;
+
+/** A point between the shoulders, x to the left of the middle, as seen from the hips. */
+function shoulder(p: Pose, x: number, out: THREE.Vector3): THREE.Vector3 {
+  out.set(x, SHOULDER_Y, 0).applyEuler(torsoTurn(p));
+  out.y += TORSO_Y;
+  return out.applyEuler(bodyTurn(p));
+}
+
+/** From the point between the gloves to the left one. They lie side by side across the line of the arms. */
+function gloveGap(p: Pose, g: THREE.Vector3, out: THREE.Vector3): THREE.Vector3 {
+  shoulder(p, 0, at);
+  at.set(g.x - p[HX_] - at.x, g.y - p[HY_] - at.y, g.z - p[HZ_] - at.z).normalize();
+  out.set(1, 0, 0).applyEuler(bodyTurn(p));
+  return out.addScaledVector(at, -out.dot(at)).normalize().multiplyScalar(GLOVES);
+}
+
+/** Both hands to one point, a ball's width apart. */
+function grasp(p: Pose, g: Grab): void {
+  if (g.w <= 0) return;
+  const was = p.slice(ARM_L, ARM_L + 8);
+  const { x, y, z } = g.point;
+  const { x: ax, y: ay, z: az } = gloveGap(p, g.point, side3);
+  reach(p, 1, x + ax, y + ay, z + az);
+  reach(p, -1, x - ax, y - ay, z - az);
+  for (let i = 0; i < 8; i++) p[ARM_L + i] = mix(was[i], p[ARM_L + i], g.w);
+}
+
+/** Where the ankle is in root space. */
+function ankle(p: Pose, side: 1 | -1, out: THREE.Vector3): THREE.Vector3 {
+  const leg = side === 1 ? LEG_L : LEG_R;
+  const shin = p[leg] - p[leg + 2];
+  const down = THIGH * Math.cos(p[leg]) + SHIN * Math.cos(shin);
+  const wide = side * p[leg + 1];
+  out.set(side * HIP_X + down * Math.sin(wide), -down * Math.cos(wide), THIGH * Math.sin(p[leg]) + SHIN * Math.sin(shin)).applyEuler(bodyTurn(p));
+  return out.set(out.x + p[HX_], out.y + p[HY_], out.z + p[HZ_]);
+}
+
+/**
+ * Draw the foot of a lying or falling player in under him: w = 0 leaves it where it is, 1 puts it at (x, z) on the
+ * ground. On the way it never goes into the turf.
+ */
+function drawIn(p: Pose, side: 1 | -1, x: number, z: number, pitch: number, w: number): void {
+  const from = ankle(p, side, at);
+  if (w <= 0 && from.y >= 0.07) return;
+  const bend = side === 1 ? LEG_L + 3 : LEG_R + 3;
+  const was = p[bend];
+  plant(p, side, mix(from.x, x, w), mix(Math.max(from.y, 0.07) - ANKLE, 0, w), mix(from.z, z, w), pitch * w);
+  p[bend] = mix(was, p[bend], w);
+}
+
+/** Move the hips so that arms of the given length take the hands to g. The angles of the body stay. */
+function hangFrom(p: Pose, g: THREE.Vector3, arm: number): void {
+  for (let n = 0; n < 4; n++) {
+    const m = shoulder(p, 0, at);
+    const drop = clamp(g.y - p[HY_] - m.y, -arm * 0.97, arm * 0.97);
+    p[HY_] = g.y - m.y - drop;
+    const flat = Math.hypot(g.x, g.z) || 1;
+    const ux = g.x / flat;
+    const uz = g.z / flat;
+    const along = flat - (m.x * ux + m.z * uz) - Math.sqrt(arm * arm - drop * drop);
+    p[HX_] = ux * along;
+    p[HZ_] = uz * along;
+    // One shoulder can be further away than the other. Then the whole body has to come closer.
+    let far = 0;
+    gloveGap(p, g, side3);
+    for (const side of [-1, 1]) {
+      shoulder(p, side * SHOULDER_X, at);
+      far = Math.max(far, Math.hypot(g.x + side * side3.x - p[HX_] - at.x, g.y + side * side3.y - p[HY_] - at.y, g.z + side * side3.z - p[HZ_] - at.z));
+    }
+    const over = far - (UPPER_ARM + HAND - 0.005);
+    if (over <= 0) return;
+    arm = Math.max(0.2, arm - over * 1.1);
+  }
+}
+
 /* ------------------------------- Locomotion ------------------------------ */
 
 interface Motion {
@@ -143,6 +297,29 @@ interface Motion {
   /** 0..1, keeper set for a shot. */
   ready: number;
   lookYaw: number;
+  /** The ball in root space: left, up, forward. */
+  ball: THREE.Vector3;
+  /** The foot that leads the action: 1 right, -1 left. Noted when the action began, because a touch can change it. */
+  lead: 1 | -1;
+  /** Seconds since the last touch and the foot that made it. */
+  touchT: number;
+  foot: 1 | -1;
+  /** Where the keeper's hands belong, filled by the pose. */
+  grab: Grab;
+  /** The last dive of a keeper: seconds into it, world angle and height. The time is below 0 when there was none. */
+  dive: Dive;
+  /** Where the gloves meet the ball in a standing save, in root space. */
+  save: THREE.Vector3;
+  scale: number;
+  heading: number;
+}
+
+interface Dive {
+  t: number;
+  dir: number;
+  pow: number;
+  /** 1 to his right, -1 to his left. */
+  side: 1 | -1;
 }
 
 /** Distance covered in one full cycle (two steps) for a 1.8 m athlete. Sideways steps are short, so the legs do not cross. */
@@ -329,31 +506,42 @@ function poseDown(p: Pose, u: number): void {
   plant(p, -1, -0.17, 0.01, key([0, 0.4, 0.13, 0.74, 0.56, 0.7, 0.72, 0.36, 0.85, 0.06, 1, -0.03], u), 0);
 }
 
-/** Spin to the left on the ball of the foot. Mirrored for the other way. */
-function poseSpin(p: Pose, u: number): void {
-  const turn = ease(0, 1, u) * 2 * Math.PI;
+/** Arms out for balance. */
+function balance(p: Pose, k: number, l = 0.1, r = 0.1): void {
+  scratch.set(p);
+  limb(scratch, ARM_L, l, 0.85, 0, 0.65);
+  limb(scratch, ARM_R, r, 0.85, 0, 0.65);
+  mixPose(p, scratch, k);
+}
+
+/**
+ * Roulette to the right: the sole of the right foot stops the ball, he turns his back to the defender, and the left sole
+ * takes the ball along. turn is how far he has turned to the left so far.
+ */
+function poseSpin(p: Pose, u: number, turn: number, ball: THREE.Vector3): void {
   const k = Math.sin(Math.PI * u);
   p[YAW] = turn;
   p[HY_] = STAND - 0.05 - 0.09 * k;
-  p[ROLL] = -0.14 * k;
+  p[ROLL] = -0.1 * k;
   p[T_PITCH] = 0.14;
   p[T_TWIST] = 0.35 * k;
   p[N_YAW] = 0.5 * k;
-  p[N_PITCH] = 0.15;
+  p[N_PITCH] = 0.15 + 0.2 * k;
   limb(p, ARM_L, 0.1, 0.35 + 0.75 * k, 0, 0.55);
   limb(p, ARM_R, 0.4 * k, 0.35 + 0.7 * k, 0, 0.7);
   // Feet turn with the body, so give them body-relative spots.
   const c = Math.cos(turn);
   const s = Math.sin(turn);
-  const lift = Math.abs(Math.sin(turn)) * 0.16;
-  const zR = 0.24 * k;
-  plant(p, 1, 0.09 * c, 0, -0.09 * s, 0.35 * k);
-  plant(p, -1, -0.15 * c + zR * s, lift, 0.15 * s + zR * c, 0.2 * k);
+  plant(p, 1, 0.1 * c, 0, -0.1 * s, 0.35 * k);
+  plant(p, -1, -0.13 * c, 0, 0.13 * s, 0.35 * k);
+  footToBall(p, -1, ball, 1 - ease(0.3, 0.46, u), 0.22, 0.05);
+  footToBall(p, 1, ball, ease(0.44, 0.56, u) * (1 - ease(0.78, 0.95, u)), 0.22, 0.05);
 }
 
 /** Drop the shoulder to the left, then push off the other way. Mirrored as needed. */
-function poseStepFeint(p: Pose, u: number): void {
-  const a = key([0, 0, 0.32, 1, 0.55, 0.7, 0.85, -0.55, 1, 0], u);
+function poseStepFeint(p: Pose, u: number, ball: THREE.Vector3): void {
+  // The engine turns the run round after 0.4 of the time and the outside of the right foot takes the ball along.
+  const a = key([0, 0, 0.26, 1, 0.38, 0.85, 0.62, -0.5, 0.82, -0.45, 1, 0], u);
   const k = Math.sin(Math.PI * u);
   p[HX_] = 0.17 * a;
   p[HY_] = STAND - 0.04 - 0.16 * k;
@@ -365,6 +553,7 @@ function poseStepFeint(p: Pose, u: number): void {
   limb(p, ARM_R, 0.3 - 0.4 * a, 0.45 + 0.55 * k, 0, 0.7);
   plant(p, 1, 0.14 + 0.26 * Math.max(0, a), 0.05 * Math.max(0, Math.sin(u * 9)), 0.1 * k, 0);
   plant(p, -1, -0.16 - 0.16 * Math.max(0, -a), 0, -0.06, 0.35 * Math.max(0, a));
+  footToBall(p, -1, ball, ease(0.26, 0.4, u) * (1 - ease(0.52, 0.72, u)), 0.04, 0.2, -0.08, -0.35);
 }
 
 /** Knock the ball on: sprint legs from the locomotion pose with a hard forward drive. */
@@ -378,47 +567,304 @@ function poseBurst(p: Pose, u: number): void {
   p[ARM_R] -= 0.28 * k;
 }
 
-function poseDrag(p: Pose, u: number): void {
-  const foot = key([0, 0.12, 0.24, 0.5, 0.7, -0.14, 1, -0.05], u);
+/** The sole pulls the ball back under the body, and he leaves backwards. Runs on top of the locomotion pose. */
+function poseDrag(p: Pose, u: number, ball: THREE.Vector3): void {
   const k = Math.sin(Math.PI * u);
   p[HY_] = STAND - 0.03 - 0.1 * k;
   p[HZ_] = -0.1 * k;
-  p[T_PITCH] = key([0, 0.1, 0.24, -0.06, 0.7, 0.28, 1, 0.08], u);
+  p[T_PITCH] = key([0, 0.1, 0.16, -0.04, 0.5, 0.3, 1, 0.1], u);
   p[N_PITCH] = 0.32 * k;
-  limb(p, ARM_L, -0.25 * k, 0.3 + 0.7 * k, 0, 0.6);
-  limb(p, ARM_R, 0.35 * k, 0.3 + 0.6 * k, 0, 0.7);
-  plant(p, 1, 0.13, 0, -0.12 * k, 0.1);
-  // The sole rides on top of the ball while it is rolled back.
-  plant(p, -1, -0.07, 0.24 * ease(0, 0.2, u) * (1 - ease(0.72, 1, u)), foot, -0.12);
+  balance(p, k, -0.25, 0.3);
+  footing(p, 1, 0.13, 0, -0.1, 0.1, 1 - ease(0.3, 0.55, u));
+  footToBall(p, -1, ball, 1 - ease(0.5, 0.72, u), 0.23, 0.07, 0, 0, -0.12);
 }
 
-/** Dive to the right. pow is the reach height: 0 along the ground, 1 into the top corner. */
-function poseDive(p: Pose, u: number, pow: number): void {
-  const flight = key([0, 0, 0.09, 0, 0.32, 1, 0.5, 0.75, 0.62, 0, 1, 0], u);
-  const flat = key([0, 0, 0.08, 0.18, 0.3, 1, 0.76, 1.05, 1, 0], u);
-  const ground = key([0, 0.86, 0.08, 0.6, 0.3, 0.42, 0.6, 0.2, 0.76, 0.2, 0.9, 0.55, 1, 0.86], u);
-  p[HY_] = ground + flight * (0.12 + 0.85 * pow);
-  p[HX_] = 0;
-  p[ROLL] = flat * mix(1.36, 1.12, pow);
-  p[PITCH] = 0.1 * flat;
-  p[T_ROLL] = -0.16 * flight;
-  p[T_PITCH] = 0.08;
-  p[N_PITCH] = -0.12;
-  p[N_YAW] = 0;
-  const raise = key([0, 0.6, 0.1, 0.9, 0.28, 2.85, 0.68, 2.75, 0.9, 0.8, 1, 0.5], u);
-  limb(p, ARM_L, raise, 0.12, 0, key([0, 0.8, 0.28, 0.1, 0.7, 0.35, 1, 0.8], u));
-  limb(p, ARM_R, raise, 0.05, 0, key([0, 0.8, 0.28, 0.05, 0.7, 0.3, 1, 0.8], u));
-  const fold = Math.min(1, flat);
-  limb(p, LEG_R, mix(0.35, -0.08, fold), mix(0.1, 0.02, fold), mix(0.8, 0.3, fold), 0.45 * fold);
-  limb(p, LEG_L, mix(0.35, 0.65, fold), mix(0.1, 0.3, fold), mix(0.8, 1.15, fold), 0.4 * fold);
-  // Standing at either end of the dive, so the feet go back on the turf there.
-  const stand = 1 - ease(0, 0.55, flat);
-  if (stand > 0) {
-    scratch.set(p);
-    plant(scratch, 1, 0.2, 0, 0, 0);
-    plant(scratch, -1, -0.2, 0, 0, 0);
-    mixPose(p, scratch, stand);
+/** Stepovers on top of the run: each foot goes once round the front of the ball, from the inside out. */
+function poseOver(p: Pose, u: number, ball: THREE.Vector3): void {
+  p[HY_] -= 0.07 * Math.sin(Math.PI * u);
+  p[N_PITCH] += 0.2;
+  balance(p, Math.sin(Math.PI * u), 0.15, 0.15);
+  const z = clamp(ball.z, 0.12, 0.55);
+  for (const side of [-1, 1] as const) {
+    const v = clamp((side === -1 ? u : u - 0.47) / 0.5, 0, 1);
+    const round = Math.PI * ease(0, 1, v);
+    const over = Math.sin(round);
+    footing(p, side, ball.x + side * (0.08 - 0.2 * Math.cos(round)), 0.02 + 0.24 * over, z - 0.16 + 0.2 * over, 0.15,
+      ease(0, 0.16, v) * (1 - ease(0.84, 1, v)));
+    // The weight follows the foot, which is what sells it.
+    const lean = Math.sin(Math.PI * v);
+    p[HX_] += side * 0.08 * lean;
+    p[T_ROLL] -= side * 0.24 * lean;
+    p[T_TWIST] += side * 0.2 * lean;
   }
+}
+
+/** To the right: the inside of the left foot pushes the ball across, the right foot takes it over. */
+function poseCroqueta(p: Pose, u: number, ball: THREE.Vector3): void {
+  const k = Math.sin(Math.PI * u);
+  const over = ease(0.38, 0.58, u);
+  p[HY_] = STAND - 0.05 - 0.09 * k;
+  p[HX_] = mix(0.07, -0.08, over) * k;
+  p[T_PITCH] = 0.24;
+  p[T_ROLL] = mix(-0.12, 0.16, over) * k;
+  p[N_PITCH] = 0.3;
+  balance(p, 0.4 + 0.6 * k, 0.2, 0.2);
+  plant(p, 1, mix(0.12, 0.02, over), 0.05 * Math.sin(Math.PI * over), -0.05, 0.3 * over);
+  plant(p, -1, -0.16 - 0.22 * over, 0.09 * Math.sin(Math.PI * over), 0.02, 0);
+  footToBall(p, 1, ball, ease(0, 0.12, u) * (1 - over), 0.04, 0.12, 0.09, 0.9);
+  footToBall(p, -1, ball, ease(0.42, 0.62, u) * (1 - ease(0.9, 1, u)), 0.04, 0.12, 0.09, 0.9);
+}
+
+/** Away to the right: the left foot takes the ball out with its outside, hops round it and snaps it back. */
+function poseElastico(p: Pose, u: number, ball: THREE.Vector3): void {
+  const snap = ease(0.36, 0.48, u);
+  const side = key([0, 0, 0.32, 1, 0.44, 0.7, 0.66, -0.8, 1, -0.2], u);
+  p[HY_] = STAND - 0.04 - 0.13 * Math.sin(Math.PI * u);
+  p[HX_] = 0.1 * side;
+  p[T_ROLL] = -0.26 * side;
+  p[T_TWIST] = 0.28 * side;
+  p[T_PITCH] = 0.2;
+  p[N_PITCH] = 0.22;
+  p[N_YAW] = -0.25 * side;
+  balance(p, Math.sin(Math.PI * Math.min(1, u * 1.2)), 0.2 + 0.3 * side, 0.2 - 0.3 * side);
+  footing(p, -1, -0.15, 0, -0.08, 0.3 * snap, 1 - ease(0.5, 0.7, u));
+  footToBall(p, 1, ball, ease(0, 0.1, u) * (1 - ease(0.72, 0.92, u)), 0.04 + 0.08 * Math.sin(Math.PI * snap), 0.14,
+    mix(-0.1, 0.13, snap), mix(-0.55, 0.8, snap));
+}
+
+/** Rainbow flick on top of the run: one foot rolls the ball up the other calf, and that heel throws it over his head. */
+function poseFlick(p: Pose, u: number, ball: THREE.Vector3): void {
+  // The ball leaves at 0.4 of the time.
+  const grip = ease(0, 0.08, u) * (1 - ease(0.36, 0.44, u));
+  const kick = ease(0.32, 0.44, u) * (1 - ease(0.52, 0.8, u));
+  const lean = key([0, 0.15, 0.36, 0.5, 0.5, 0.62, 0.8, 0.2, 1, 0.1], u);
+  p[T_PITCH] = lean;
+  p[N_PITCH] = -0.4 * ease(0.4, 0.7, u) * (1 - ease(0.8, 1, u)) - lean * 0.3;
+  p[HY_] = STAND - 0.05 - 0.07 * grip + 0.1 * kick;
+  balance(p, 1 - ease(0.6, 1, u), -0.35, -0.35);
+  footToBall(p, -1, ball, grip, 0.01, -0.14, -0.02, 0, 0.35);
+  footToBall(p, 1, ball, grip, Math.max(0.02, ball.y - 0.12), 0.22, -0.06, 0.4, 0.55);
+  scratch.set(p);
+  limb(scratch, LEG_R, -0.32, 0.04, 1.95, 0.3);
+  mixPose(p, scratch, kick);
+}
+
+/**
+ * Cruyff turn to the right: he shapes to pass with the left foot, reaches round the ball instead and pulls it through
+ * behind the standing leg.
+ */
+function poseCruyff(p: Pose, u: number, ball: THREE.Vector3): void {
+  const wind = ease(0, 0.12, u) * (1 - ease(0.16, 0.3, u));
+  const hook = ease(0.18, 0.3, u) * (1 - ease(0.56, 0.76, u));
+  const low = Math.sin(Math.PI * Math.min(1, u * 1.25));
+  p[HY_] = STAND - 0.03 - 0.14 * low;
+  p[T_PITCH] = 0.16 + 0.18 * hook;
+  p[T_TWIST] = 0.34 * wind - 0.45 * hook;
+  p[T_ROLL] = 0.16 * hook;
+  p[N_PITCH] = 0.2;
+  p[N_YAW] = -p[T_TWIST] * 0.6;
+  balance(p, Math.max(wind, hook), -0.3, 0.5);
+  footing(p, -1, -0.12, 0, 0.12 - 0.2 * u, 0.3 * hook, 1 - ease(0.5, 0.7, u));
+  scratch.set(p);
+  limb(scratch, LEG_L, -0.7, 0.1, 1.3, 0.4);
+  mixPose(p, scratch, wind);
+  footToBall(p, 1, ball, hook, 0.04, -0.06, 0.04, -0.85);
+}
+
+/** Everything of a shot up to the ball, then the foot stops dead on it. Runs on top of the locomotion pose. */
+function poseFake(p: Pose, u: number, ball: THREE.Vector3): void {
+  // The ball leaves at 0.57 of the time.
+  const on = ease(0, 0.08, u) * (1 - ease(0.62, 0.9, u));
+  scratch.set(p);
+  const twist = key([0, 0.1, 0.24, 0.42, 0.42, -0.08, 0.6, 0.05], u);
+  scratch[HY_] = key([0, 0.87, 0.24, 0.86, 0.46, 0.79, 0.62, 0.8, 0.9, 0.87], u);
+  scratch[T_PITCH] = key([0, 0.06, 0.24, -0.14, 0.44, 0.3, 0.7, 0.2], u);
+  scratch[T_TWIST] = twist;
+  scratch[T_ROLL] = -0.08;
+  scratch[N_PITCH] = 0.2;
+  scratch[N_YAW] = -twist * 0.8;
+  limb(scratch, ARM_L, key([0, 0, 0.24, -0.6, 0.44, 0.45, 0.7, 0.1], u), key([0, 0.4, 0.24, 1.15, 0.7, 0.7], u), 0, 0.45);
+  limb(scratch, ARM_R, key([0, 0, 0.24, 0.4, 0.44, -0.4, 0.7, 0], u), 0.6, 0, 0.6);
+  limb(scratch, LEG_R, key([0, -0.2, 0.24, -0.95, 0.4, 0.1], u), 0.06, key([0, 0.6, 0.24, 1.55, 0.4, 0.8], u), 0.45);
+  mixPose(p, scratch, on);
+  footing(p, 1, 0.12, 0, mix(0.14, -0.08, u), 0.1, on);
+  footToBall(p, -1, ball, ease(0.32, 0.46, u) * (1 - ease(0.62, 0.8, u)), 0.04, 0.16, 0.02, 0.5);
+}
+
+/** First touch on top of the run, with the right side. kind says what meets the ball: 0 foot, 0.5 thigh, 1 chest. */
+function poseTrap(p: Pose, t: number, dur: number, kind: number, ball: THREE.Vector3): void {
+  const k = ease(0, 0.05, t) * (1 - ease(dur * 0.55, dur, t));
+  /** Whatever meets the ball gives way with it. */
+  const give = ease(0.03, 0.2, t);
+  balance(p, k * 0.85, 0.05, 0.05);
+  p[N_PITCH] = mix(p[N_PITCH], 0.32, k);
+  if (kind < 0.25) {
+    p[HY_] -= 0.06 * k;
+    p[T_PITCH] = mix(p[T_PITCH], 0.2, k);
+    footToBall(p, -1, ball, k, 0.05 * (1 - give) + 0.02, 0.13, 0.03, 0.95);
+  } else if (kind < 0.75) {
+    p[HZ_] += clamp(ball.z - 0.4, 0, 0.2) * k * (1 - give);
+    p[T_PITCH] = mix(p[T_PITCH], mix(-0.12, 0.08, give), k);
+    scratch.set(p);
+    limb(scratch, LEG_R, mix(1.5, 0.95, give), 0.06, mix(1.55, 1.2, give), 0.35);
+    mixPose(p, scratch, k);
+  } else {
+    // Up to a high ball, chest out, then it sinks in.
+    p[HY_] += (clamp(ball.y - 1.45, 0, 0.35) * 0.6 - 0.07 * give) * k;
+    p[HZ_] += clamp(ball.z - 0.25, 0, 0.2) * k * (1 - give);
+    p[T_PITCH] = mix(p[T_PITCH], mix(-0.42, -0.12, give), k);
+    scratch.set(p);
+    limb(scratch, ARM_L, -0.35, 1.0, 0, mix(1.1, 0.8, give));
+    limb(scratch, ARM_R, -0.35, 1.0, 0, mix(1.1, 0.8, give));
+    mixPose(p, scratch, k);
+  }
+}
+
+/** Seconds in which the leg that touched the ball swings through. */
+const TOUCH_TIME = 0.15;
+
+/** The foot goes to the ball for a moment. The rest of the run goes on, and the leg falls back into step. */
+function poseTouch(p: Pose, m: Motion): void {
+  if (m.touchT >= TOUCH_TIME || m.ball.y > 0.55 || Math.hypot(m.ball.x, m.ball.z) > 1.5) return;
+  const w = ease(-0.01, 0.03, m.touchT) * (1 - ease(0.07, TOUCH_TIME, m.touchT));
+  footToBall(p, m.foot === 1 ? -1 : 1, m.ball, w, 0.03, 0.26, 0, 0, 0.3);
+}
+
+/* --------------------------------- Keeper -------------------------------- */
+
+/** Hips and tilt of a keeper who lies on his side. */
+const LIE_Y = 0.21;
+const LIE = 1.46;
+/** Seconds to get up after a dive has ended. */
+const RISE_TIME = 0.42;
+
+/** Seconds into a dive at which the body is down. The engine keeps the hands up for half a second and lets them fall then. */
+const landing = (top: number) => 0.46 + Math.sqrt((2 * Math.max(0, top - 0.16)) / GRAVITY);
+
+/**
+ * Dive to the right. The engine says where the hands are (g), so the body is hung from them: a flat stretch for a low
+ * ball, a steep one for the top corner. top is the height of the hands at full stretch, yaw turns the body into the line
+ * of the dive, and up goes from 0 (lying) to 1 (on his feet again).
+ */
+function poseDive(p: Pose, t: number, yaw: number, g: THREE.Vector3, top: number, up: number): void {
+  const down = landing(top);
+  const full = mix(0.4, 0.29, clamp((top - 0.3) / 1.5, 0, 1));
+  const out = ease(0.02, full, t);
+  const flat = ease(Math.min(0.42, down - 0.14), down, t);
+  const apex = 0.18 + 0.55 * top;
+  const fall = Math.max(0, t - down + Math.sqrt(Math.max(0, apex - LIE_Y) / (GRAVITY / 2)));
+  const kneel = ease(0.04, 0.36, up);
+  const stand = ease(0.35, 1, up);
+
+  p.fill(0);
+  p[HY_] = t < full ? key([0, 0.82, 0.07, 0.72, full, apex], t) : Math.max(LIE_Y, apex - (GRAVITY / 2) * fall * fall);
+  // As long as the hands are high above the hips, he hangs from them and cannot lie flat.
+  const steep = Math.acos(clamp(g.y - p[HY_], -1, 1)) + 0.2;
+  p[HY_] = mix(mix(p[HY_], 0.42, kneel), 0.87, stand);
+  p[ROLL] = Math.min(steep, mix(1.55 - 0.39 * top, LIE, flat)) * out * (1 - ease(0.05, 0.75, up));
+  p[YAW] = yaw * ease(0, 0.2, t) * (1 - stand);
+  p[PITCH] = 0.16 * out * (1 - kneel);
+  p[T_ROLL] = -0.14 * out * (1 - 0.6 * flat);
+  p[T_PITCH] = 0.1 + 0.45 * Math.sin(Math.PI * ease(0.2, 1, up));
+  p[N_PITCH] = -0.12;
+  hangFrom(p, g, mix(0.36, 0.52, ease(0.04, 0.28, t)));
+  // The hands leave the ground, and from here the feet carry him.
+  const off = ease(0.14, 0.6, up);
+  p[HX_] *= 1 - off;
+  p[HZ_] *= 1 - off;
+  p[HY_] = mix(p[HY_], mix(0.42, 0.87, stand), off);
+
+  limb(p, ARM_L, 0.55, 0.3, 0, 0.8);
+  limb(p, ARM_R, 0.55, 0.3, 0, 0.8);
+  limb(p, LEG_R, 0.02, -0.08, mix(0.25, 0.5, flat), 0.5 * ease(0.2, 0.35, t));
+  limb(p, LEG_L, mix(0.75, 0.5, flat), mix(0.2, 0.1, flat), mix(1.1, 0.85, flat), 0.4);
+  // The feet stay on the spot they push off from while the body leaves. The near foot is the last to go.
+  const gone = 4.1 * Math.max(0, t - 0.1);
+  footing(p, 1, 0.19 + gone, 0, 0, 0.6 * ease(0.03, 0.14, t), 1 - ease(0.1, 0.2, t));
+  footing(p, -1, -0.24 + gone, 0, 0, 0.8 * ease(0.1, 0.22, t), 1 - ease(0.17, 0.28, t));
+  const under = ease(0, 0.3, up);
+  drawIn(p, 1, p[HX_] + 0.15, 0.2, 0, under);
+  drawIn(p, -1, p[HX_] + mix(0.32, -0.13, ease(0.3, 0.8, up)), mix(0.16, -0.14, ease(0.7, 1, up)), 0.6 * (1 - stand), under);
+}
+
+/** Standing save to the right. The gloves go to g and the body gets behind them: down on one knee, or up on the toes. */
+function poseSave(p: Pose, g: THREE.Vector3): void {
+  const low = 1 - ease(0.35, 1.05, g.y);
+  const wide = clamp(-g.x / 0.8, 0, 1);
+  p[HX_] = p[HZ_] = 0;
+  p[HY_] = mix(0.84, 0.5, low);
+  p[PITCH] = 0.42 * low;
+  p[ROLL] = 0.28 * wide;
+  p[T_PITCH] = mix(0.12, 1.1, low);
+  p[T_ROLL] = mix(0.2, 0.34, low) * wide;
+  p[T_TWIST] = 0;
+  p[N_PITCH] = mix(0.1, -0.6, low) - 0.3 * ease(1.4, 2.2, g.y);
+  hangFrom(p, g, 0.47);
+  const hop = Math.max(0, p[HY_] - 0.93);
+  plant(p, 1, 0.17, hop, -0.2 * low, mix(0.5 * wide, 0.9, low) + hop);
+  plant(p, -1, -0.2 - 0.5 * wide, hop, 0.06, hop * 1.5);
+}
+
+/** Where the engine has the hands of a diving keeper, in root space. */
+function diveHands(out: THREE.Vector3, s: PlayerState, m: Motion, t: number): THREE.Vector3 {
+  const h = handsAt({ ...s, x: 0, z: 0, act: Act.GkDive, actT: t, actDir: m.dive.dir, actPow: m.dive.pow });
+  return toRoot(out, h.x, h.y, h.z, m);
+}
+
+/** A point relative to the player's place on the pitch, seen from his root: left, up, forward. */
+function toRoot(out: THREE.Vector3, x: number, y: number, z: number, m: { heading: number; scale: number }): THREE.Vector3 {
+  const c = Math.cos(m.heading);
+  const s = Math.sin(m.heading);
+  return out.set(x * s - z * c, y, x * c + z * s).divideScalar(m.scale);
+}
+
+const goal = new THREE.Vector3();
+
+/** The body of a dive at time t, on either side. Leaves the place of the hands in m.grab.point. */
+function layDive(p: Pose, s: PlayerState, m: Motion, t: number, up: number): void {
+  const { side } = m.dive;
+  diveHands(m.grab.point, s, m, t);
+  const right = side * wrap(m.dive.dir - m.heading);
+  const top = clamp(m.dive.pow * GOAL_H, 0.16, GOAL_H) / m.scale;
+  goal.copy(m.grab.point);
+  goal.x *= side;
+  poseDive(p, t, -wrap(right - Math.PI / 2), goal, top, up);
+  if (side < 0) mirror(p);
+}
+
+/** How far he is up again while the dive still runs. The hands stay down, so he can only draw in his legs. */
+function diveRise(m: Motion, t: number, dur: number): number {
+  const from = Math.max(0.92, landing((m.dive.pow * GOAL_H) / m.scale) + 0.06);
+  return from < dur - 0.05 ? 0.14 * ease(from, dur, t) : 0;
+}
+
+/** After the dive the player is free to run, so getting up is laid over his run. */
+function poseGetUp(p: Pose, s: PlayerState, m: Motion, since: number): void {
+  const up = mix(diveRise(m, m.dive.t, m.dive.t), 1, ease(0, 1, since / RISE_TIME));
+  rest.set(p);
+  layDive(p, s, m, m.dive.t, up);
+  m.grab.w = 1 - ease(0.16, 0.45, up);
+  mixPose(p, rest, ease(0.5, 1, up));
+}
+
+/** Caught in a dive: he lands, pulls the ball to his chest, lies on it for a moment and gets up with it. */
+function poseSmother(p: Pose, s: PlayerState, m: Motion): void {
+  const held = s.actT;
+  // With the ball in his arms he drops a little faster than in the engine's plan of the dive.
+  const t = m.dive.t + held * 1.25;
+  const from = Math.max(0.5, (landing((m.dive.pow * GOAL_H) / m.scale) - m.dive.t) / 1.25 + 0.08);
+  const up = clamp((held - from) / 0.52, 0, 1);
+  if (up >= 1) return;
+  rest.set(p);
+  layDive(p, s, m, t, up);
+  // Against the chest, in front of the middle of the shoulders.
+  goal.set(0, 0.28, 0.34).applyEuler(torsoTurn(p));
+  goal.y += TORSO_Y;
+  goal.applyEuler(bodyTurn(p));
+  goal.set(goal.x + p[HX_], goal.y + p[HY_], goal.z + p[HZ_]);
+  m.grab.point.lerp(goal, ease(0.02, 0.26, held));
+  m.grab.w = 1 - ease(0.55, 1, up);
+  mixPose(p, rest, ease(0.55, 1, up));
 }
 
 function poseHoldBall(p: Pose): void {
@@ -515,14 +961,65 @@ function poseDejected(p: Pose, m: Motion): void {
 function poseFor(p: Pose, s: PlayerState, t: number, rel: number, began: number, m: Motion): void {
   const u = s.actDur > 0.01 ? clamp(t / s.actDur, 0, 1) : 0;
   poseMove(p, m);
+  m.grab.w = 0;
+  if (isSkill(s.act) || s.act === Act.Trap) {
+    // Written for a move to the right. For the other side the run below is mirrored as well, and then all of it back.
+    const flip = m.lead === -1;
+    goal.copy(m.ball);
+    if (flip) {
+      mirror(p);
+      goal.x = -goal.x;
+    }
+    switch (s.act) {
+      case Act.SkillSpin:
+        // The long way round, so that his back comes between the defender and the ball.
+        poseSpin(p, u, ease(0, 1, u) * (2 * Math.PI - Math.abs(began)) + m.lead * wrap(began - rel), goal);
+        break;
+      case Act.SkillStep:
+        poseStepFeint(p, u, goal);
+        break;
+      case Act.SkillBurst:
+        poseBurst(p, u);
+        break;
+      case Act.SkillDrag:
+        poseDrag(p, u, goal);
+        break;
+      case Act.SkillOver:
+        poseOver(p, u, goal);
+        break;
+      case Act.SkillRoll:
+        poseCroqueta(p, u, goal);
+        break;
+      case Act.SkillElastico:
+        poseElastico(p, u, goal);
+        break;
+      case Act.SkillFlick:
+        poseFlick(p, u, goal);
+        break;
+      case Act.SkillCruyff:
+        poseCruyff(p, u, goal);
+        break;
+      case Act.SkillFake:
+        poseFake(p, u, goal);
+        break;
+      case Act.Trap:
+        poseTrap(p, t, s.actDur, s.actPow, goal);
+        break;
+    }
+    if (flip) mirror(p);
+    if (s.act === Act.SkillBurst) poseTouch(p, m);
+    return;
+  }
   switch (s.act) {
-    case Act.Kick: {
-      const leftFoot = began > 0.5;
+    case Act.Move:
+      poseTouch(p, m);
+      if (m.dive.t >= 0) poseGetUp(p, s, m, t - s.actDur);
+      break;
+    case Act.Kick:
       poseKick(p, t, s.actDur || KICK_DUR, clamp(s.actPow, 0, 1));
-      if (leftFoot) mirror(p);
+      if (m.lead === -1) mirror(p);
       p[YAW] = -clamp(rel, -1.2, 1.2) * 0.55 * Math.sin(Math.PI * Math.min(1, u * 1.3 + 0.1));
       break;
-    }
     case Act.Header:
       // The ball leaves as the action starts, so begin at the moment of contact.
       poseHeader(p, mix(0.44, 1, u), clamp(s.actPow, 0, 1));
@@ -544,31 +1041,27 @@ function poseFor(p: Pose, s: PlayerState, t: number, rel: number, began: number,
       poseDown(p, u);
       if (s.id % 2 === 1) mirror(p);
       break;
-    case Act.SkillSpin:
-      poseSpin(p, u);
-      if (began > 0) mirror(p);
+    case Act.GkDive:
+      layDive(p, s, m, t, diveRise(m, t, s.actDur));
+      m.grab.w = ease(0, 0.05, t);
       break;
-    case Act.SkillStep:
-      poseStepFeint(p, u);
-      // The feint goes away from the direction of the move.
-      if (began < 0) mirror(p);
-      break;
-    case Act.SkillBurst:
-      poseBurst(p, u);
-      break;
-    case Act.SkillDrag:
-      poseDrag(p, u);
-      break;
-    case Act.GkDive: {
-      const sign = Math.sin(rel) >= 0 ? 1 : -1;
-      // The engine moves the keeper from the first moment, so skip the start of the crouch.
-      poseDive(p, mix(0.07, 1, u), clamp(s.actPow, 0, 1));
-      if (sign < 0) mirror(p);
-      p[YAW] += -clamp(rel - (sign * Math.PI) / 2, -0.7, 0.7) * Math.min(1, p[ROLL] * sign);
+    case Act.GkSave: {
+      const side = Math.sin(began) >= 0 ? 1 : -1;
+      const w = ease(0, 0.09, t) * (1 - ease(0.36, s.actDur, t));
+      goal.set(clamp(m.save.x * side, -0.85, 0.15), clamp(m.save.y, 0.13, 2.6), m.save.z);
+      rest.set(p);
+      if (side < 0) mirror(rest);
+      p.set(rest);
+      poseSave(p, goal);
+      mixPose(p, rest, 1 - w);
+      if (side < 0) mirror(p);
+      m.grab.point.set(goal.x * side, goal.y, goal.z);
+      m.grab.w = w;
       break;
     }
     case Act.GkHold:
       poseHoldBall(p);
+      if (s.actPow === 1) poseSmother(p, { ...s, actT: t }, m);
       break;
     case Act.GkThrow:
       // As for the header: the ball is already on its way.
@@ -590,6 +1083,7 @@ function poseFor(p: Pose, s: PlayerState, t: number, rel: number, began: number,
 }
 
 const scratch: Pose = new Float32Array(CHANNELS);
+const rest: Pose = new Float32Array(CHANNELS);
 
 /* -------------------------------- Geometry ------------------------------- */
 
@@ -908,8 +1402,8 @@ function applyPose(r: Rig, p: Pose): void {
   r.shinL.rotation.x = p[LEG_L + 2];
   r.shinR.rotation.x = p[LEG_R + 2];
   // Undo the sideways lean of the leg, so the sole stays flat when the feet are wide.
-  r.footL.rotation.set(p[LEG_L + 3], 0, -p[LEG_L + 1]);
-  r.footR.rotation.set(p[LEG_R + 3], 0, p[LEG_R + 1]);
+  r.footL.rotation.set(p[LEG_L + 3], p[TURN_L], -p[LEG_L + 1]);
+  r.footR.rotation.set(p[LEG_R + 3], -p[TURN_R], p[LEG_R + 1]);
 }
 
 /* --------------------------------- Players ------------------------------- */
@@ -924,7 +1418,12 @@ interface Shown {
   actT: number;
   /** Direction of the action relative to the heading when it began. */
   began: number;
+  /** Foot that led the action when it began. */
+  lead: 1 | -1;
+  dive: Dive;
+  save: THREE.Vector3;
   blendT: number;
+  blendTime: number;
   pose: Pose;
   from: Pose;
   scale: number;
@@ -943,6 +1442,11 @@ export interface Players {
   headHeight(id: number): number;
   setShadows(on: boolean): void;
   dispose(): void;
+}
+
+/** Seconds to go from one action to the next. A keeper who has caught the ball takes it in with a softer move. */
+function blendFor(from: number, to: number): number {
+  return to === Act.GkHold && from === Act.GkSave ? 0.2 : BLEND_TIME;
 }
 
 const HIDDEN = new THREE.Matrix4().makeScale(0, 0, 0);
@@ -1033,11 +1537,15 @@ export function createPlayers(): Players {
 
   const rigs = Array.from({ length: COUNT }, createRig);
   const shown: Shown[] = Array.from({ length: COUNT }, () => ({
-    x: 0, z: 0, heading: 0, phase: 0, act: 0, actT: 0, began: 0, blendT: BLEND_TIME,
+    x: 0, z: 0, heading: 0, phase: 0, act: 0, actT: 0, began: 0, lead: 1, dive: { t: -1, dir: 0, pow: 0, side: 1 }, save: new THREE.Vector3(),
+    blendT: BLEND_TIME, blendTime: BLEND_TIME,
     pose: new Float32Array(CHANNELS), from: new Float32Array(CHANNELS), scale: 1, visible: true,
   }));
   const hairOf = new Array<number>(COUNT).fill(0);
-  const motion: Motion = { id: 0, fwd: 0, left: 0, speed: 0, phase: 0, time: 0, stance: 0, ready: 0, lookYaw: 0 };
+  const motion: Motion = { id: 0, fwd: 0, left: 0, speed: 0, phase: 0, time: 0, stance: 0, ready: 0, lookYaw: 0,
+    ball: new THREE.Vector3(), lead: 1, touchT: 9, foot: 1, grab: { point: new THREE.Vector3(), w: 0 }, dive: { t: -1, dir: 0, pow: 0, side: 1 },
+    save: new THREE.Vector3(), scale: 1, heading: 0,
+  };
   const m4 = new THREE.Matrix4();
   const quat = new THREE.Quaternion();
   const pos = new THREE.Vector3();
@@ -1121,8 +1629,41 @@ export function createPlayers(): Players {
     patch.setMatrixAt(i, m4);
   }
 
+  /** Remember a dive for as long as the body still shows it: until he is on his feet, with or without the ball. */
+  function followDive(s: Shown, b: PlayerState, actT: number, rel: number, restarted: boolean): void {
+    const { dive } = s;
+    if (b.act === Act.GkDive) {
+      if (restarted || dive.t < 0) dive.side = Math.sin(rel) >= 0 ? 1 : -1;
+      dive.t = actT;
+      dive.dir = b.actDir;
+      dive.pow = b.actPow;
+    } else if (b.act === Act.GkHold && b.actPow === 1) {
+      // The picture may start here, after a reload. Then nobody knows which way he went.
+      if (dive.t < 0) Object.assign(dive, { t: 0.6, dir: b.heading + Math.PI / 2, pow: 0.15, side: 1 });
+    } else if (b.act !== Act.Move || actT - b.actDur > RISE_TIME) dive.t = -1;
+  }
+
+  /**
+   * Where a keeper who stays on his feet meets the ball. The engine lets him have it as soon as it is an arm's length away
+   * on any side, so follow its flight to that point.
+   */
+  function meetSave(out: THREE.Vector3, b: PlayerState, ball: GameState['ball']): void {
+    const { x, z } = toRoot(goal, ball.vx - b.vx, 0, ball.vz - b.vz, motion);
+    const from = motion.ball;
+    const speed = Math.hypot(x, z);
+    const near = -(from.x * x + from.z * z) / (speed * speed);
+    // Afterwards the ball is somewhere else, but the hands stay where they met it.
+    if (speed < 2 || !(near > 0)) return;
+    const miss = Math.hypot(from.x + x * near, from.z + z * near);
+    // The engine looks once per tick, so a fast ball is a little closer by then.
+    const reach = (0.8 - (speed * motion.scale) / 120) / motion.scale;
+    const t = Math.max(0, near - Math.sqrt(Math.max(0, reach * reach - miss * miss)) / speed);
+    out.set(from.x + x * t, from.y + (ball.vy * t - (GRAVITY / 2) * t * t) / motion.scale, from.z + z * t);
+  }
+
   function update(prev: GameState, cur: GameState, alpha: number, time: number, dt: number, snap: boolean): void {
     const ballX = mix(prev.ball.x, cur.ball.x, alpha);
+    const ballY = mix(prev.ball.y, cur.ball.y, alpha);
     const ballZ = mix(prev.ball.z, cur.ball.z, alpha);
     for (let i = 0; i < COUNT; i++) {
       const a = prev.players[i];
@@ -1166,26 +1707,45 @@ export function createPlayers(): Players {
       motion.ready = b.slot === 0 && b.act === Act.Move ? (1 - ease(16, 30, gap)) * (1 - ease(2.5, 5, speed)) : 0;
       // Eyes on the ball, unless it is behind the player's back.
       motion.lookYaw = -clamp(toBall, -1, 1) * (1 - ease(1.7, 2.6, Math.abs(toBall)));
+      motion.scale = s.scale;
+      motion.heading = s.heading;
+      motion.foot = b.foot;
+      motion.touchT = b.touchT < a.touchT ? b.touchT : mix(a.touchT, b.touchT, alpha);
+      toRoot(motion.ball, ballX - x, ballY, ballZ - z, motion);
 
       const restarted = b.act !== s.act || (b.act !== Act.Move && b.actT + 0.05 < s.actT);
-      if (snap) s.blendT = BLEND_TIME;
+      if (snap) s.blendT = s.blendTime;
       else if (restarted) {
         s.from.set(s.pose);
         // A finished spin ends at a full turn, which is the same as none.
         s.from[YAW] = wrap(s.from[YAW]);
         s.blendT = 0;
+        s.blendTime = blendFor(s.act, b.act);
       }
       const rel = wrap(b.actDir - s.heading);
-      if (snap || restarted) s.began = rel;
+      if (snap || restarted) {
+        s.began = rel;
+        s.lead = b.foot;
+        // Until the flight of the ball says more: the side and the height the engine names.
+        s.save.set(rel < 0 ? 0.4 : -0.4, (b.actPow * GOAL_H) / s.scale, 0.4);
+      }
+      if (snap) s.dive.t = -1;
+      followDive(s, b, actT, rel, restarted);
+      if (b.act === Act.GkSave) meetSave(s.save, b, cur.ball);
+      motion.lead = s.lead;
+      motion.dive = s.dive;
+      motion.save = s.save;
       s.act = b.act;
       s.actT = actT;
       s.blendT += dt;
       poseFor(s.pose, b, actT, rel, s.began, motion);
-      if (s.blendT < BLEND_TIME) {
+      if (s.blendT < s.blendTime) {
         scratch.set(s.pose);
         s.pose.set(s.from);
-        mixPose(s.pose, scratch, ease(0, BLEND_TIME, s.blendT));
+        mixPose(s.pose, scratch, ease(0, s.blendTime, s.blendT));
       }
+      // Last, so that no blend can pull the gloves off the ball.
+      grasp(s.pose, motion.grab);
 
       const { root } = rigs[i];
       root.position.set(x, 0, z);

@@ -188,7 +188,7 @@ export function shoot(p: PlayerState, aimZ: number, aimY: number, power: number,
   s.stats[p.side].shots++;
   const turn = wobble(p, dir, r.shooting, kind === 'chip' ? 0.015 : base, 5, 0.75);
   if (kind === 'chip') {
-    const t = clamp(0.85 + d * 0.024, 0.95, 1.6);
+    const t = clamp(1.25 + d * 0.022, 1.45, 2);
     // Half power drops the ball just under the bar. A tap falls short and a full charge can fly over.
     const l = d * (1 + (power - 0.5) * 0.34);
     spin = kickSpin(cx, cz, 30, 0);

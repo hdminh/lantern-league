@@ -19,6 +19,19 @@ export function kick(m: Mixer, power: number): void {
   });
 }
 
+/**
+ * Dribble touch: a dull pat without the slap of a kick. It repeats all the time, so it stays far below a kick, varies a
+ * little, and skips a beat when the feet are quick. Its own name keeps it from using up the gap of a kick that follows.
+ */
+export function touch(m: Mixer, power: number): void {
+  const p = clamp01(power);
+  const level = (0.13 + 0.13 * p) * between(0.75, 1);
+  m.play({ name: 'touch', bus: 'match', priority: 0, level, gap: 0.2 }, (k) => {
+    k.tone('sine', between(100, 125), 60, { peak: 0.8, attack: 0.008, release: 0.07 });
+    k.noise({ peak: 0.45, attack: 0.006, release: 0.035 }, [k.filter('lowpass', 0.6, between(420, 560) + 350 * p)]);
+  });
+}
+
 export function bounce(m: Mixer, power: number): void {
   const p = clamp01(power);
   m.play({ name: 'bounce', bus: 'match', priority: 1, level: 0.35 + 0.6 * p, gap: 0.07 }, (k) => {

@@ -132,9 +132,9 @@ export function pickMate(p: PlayerState, dir: number, aimed: boolean, power: num
     if (d < 2.5 || (mode === 'long' && d < 11)) continue;
     const off = Math.abs(angDiff(Math.atan2(m.z - b.z, m.x - b.x), dir));
     if (off > (aimed ? 0.95 : 1.5)) continue;
-    let cost = off * 2.1 + Math.abs(d - want) * (power < 0.25 ? 0.018 : 0.032);
+    let cost = off * (aimed ? 2.1 : 0.7) + Math.abs(d - want) * (power < 0.25 ? 0.018 : 0.032);
     // A man who cannot be reached is hardly the one meant.
-    if (mode === 'pass') cost += clamp(0.25 - planPass(p, m, clamp(power, 0.15, 0.8)).margin, 0, 0.7) * 0.9;
+    if (mode === 'pass') cost += clamp(0.25 - planPass(p, m, clamp(power, 0.15, 0.8)).margin, 0, 1.2) * (aimed ? 0.9 : 1.6);
     if (prog(p.side, m.x) > ctx.line[p.side] + 0.25) cost += 0.6;
     if (m.slot === 0) cost += 0.55;
     if (cost < bestCost) {

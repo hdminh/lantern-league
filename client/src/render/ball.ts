@@ -19,8 +19,11 @@ export interface BallView {
   group: THREE.Group;
   /** Centre of the ball as drawn. */
   position: THREE.Vector3;
-  /** held is the point between a player's hands, or null when the ball is free. */
-  update(at: THREE.Vector3, vel: THREE.Vector3, held: THREE.Vector3 | null, dt: number, snap: boolean, camera: THREE.PerspectiveCamera): void;
+  /**
+   * held is the point between a player's hands, or null when the ball is free. spin is the angular velocity in radians
+   * per second about the world axes, zero while the match stands still.
+   */
+  update(at: THREE.Vector3, vel: THREE.Vector3, held: THREE.Vector3 | null, dt: number, snap: boolean, camera: THREE.PerspectiveCamera, spin?: THREE.Vector3): void;
   setShadows(on: boolean): void;
   dispose(): void;
 }
@@ -136,7 +139,7 @@ export function createBall(): BallView {
   return {
     group,
     position,
-    update(at, vel, held, dt, snap, camera) {
+    update(at, vel, held, dt, snap, camera, spin) {
       const eye = camera.position;
       const screen = 2 * eye.distanceTo(at) * Math.tan((camera.fov * Math.PI) / 360);
       radius = THREE.MathUtils.clamp((screen * MIN_SCREEN) / 2, DRAW_R, DRAW_R * MAX_GROWTH);
@@ -157,13 +160,12 @@ export function createBall(): BallView {
           h.p.copy(position);
           h.age = 9;
         }
-      } else if (!held) {
-        // Roll about the axis across the path. In the air it keeps a slower turn.
-        const flat = Math.hypot(move.x, move.z);
-        if (flat > 1e-5) {
-          const grip = free.y > radius + 0.12 ? 0.45 : 1;
-          axis.set(move.z / flat, 0, -move.x / flat);
-          ball.quaternion.premultiply(turn.setFromAxisAngle(axis, (flat / radius) * grip));
+      } else if (!held && spin) {
+        // The real spin, whatever the path: a sliding ball lags behind a rolling one, and backspin turns against the flight.
+        const rate = spin.length();
+        if (rate > 1e-3) {
+          axis.copy(spin).divideScalar(rate);
+          ball.quaternion.premultiply(turn.setFromAxisAngle(axis, rate * dt)).normalize();
         }
       }
       last.copy(position);

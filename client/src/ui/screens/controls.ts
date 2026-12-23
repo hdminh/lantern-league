@@ -1,9 +1,9 @@
 import { h } from '../dom.ts';
-import { COMBOS, CONTROLS } from '../controls-data.ts';
+import { COMBOS, CONTROLS, SKILLS } from '../controls-data.ts';
 import { choice, screenHead, ticket } from './shared.ts';
 import type { Screen } from './shared.ts';
 
-type View = 'with' | 'without' | 'table';
+type View = 'with' | 'without' | 'skills' | 'table';
 
 interface DrawnKey {
   code: string;
@@ -49,16 +49,43 @@ const ARROWS = [
   { code: 'ArrowRight', cap: '→' },
 ];
 
-const NOTES: Record<'with' | 'without', string[]> = {
+const NOTES: Record<'with' | 'without' | 'skills', string[]> = {
   with: [
     'Kicks charge while you hold the key and leave when you let go.',
     'When you pass, control jumps to the receiver.',
+    'Press an arrow as the ball arrives to take it there.',
   ],
   without: [
     'S picks the best-placed defender. A marker shows who comes next.',
     'Auto-switch covers loose balls and lost possession. You can turn it off in Settings.',
   ],
+  skills: [
+    'Directions count from where your player faces.',
+    'For sideways and back, swap the old arrow for Shift and the new one at once.',
+    'Hold Z or Q first.',
+  ],
 };
+
+/** The last cell of a short row fills the columns that are left. */
+function controlsTable(head: string[], rows: string[][]): HTMLElement {
+  return h(
+    'table',
+    { class: 'controls-table' },
+    h('thead', {}, h('tr', {}, ...head.map((t) => h('th', { scope: 'col' }, t)))),
+    h(
+      'tbody',
+      {},
+      ...rows.map(([key, ...cells]) =>
+        h(
+          'tr',
+          {},
+          h('th', { scope: 'row' }, h('kbd', {}, key)),
+          ...cells.map((t, i) => h('td', { colspan: i === cells.length - 1 && head.length - 1 - i }, t)),
+        ),
+      ),
+    ),
+  );
+}
 
 export function controlsScreen(onBack: () => void): Screen {
   let view: View = 'with';
@@ -94,17 +121,13 @@ export function controlsScreen(onBack: () => void): Screen {
     arrows,
   );
 
-  const table = h(
-    'table',
-    { class: 'controls-table' },
-    h('thead', {}, h('tr', {}, ...['Key', 'With the ball', 'Without the ball'].map((t) => h('th', { scope: 'col' }, t)))),
-    h(
-      'tbody',
-      {},
-      ...CONTROLS.map(({ key, withBall, without }) =>
-        h('tr', {}, h('th', { scope: 'row' }, h('kbd', {}, key)), h('td', {}, withBall), h('td', {}, without)),
-      ),
-    ),
+  const table = controlsTable(
+    ['Key', 'With the ball', 'Without the ball'],
+    CONTROLS.map(({ key, withBall, without }) => [key, withBall, without]),
+  );
+  const skills = controlsTable(
+    ['Keys', 'Standing or slow', 'Running'],
+    SKILLS.map(({ keys, move, running }) => (running ? [keys, move, running] : [keys, move])),
   );
 
   const notes = h('div', { class: 'control-notes' });
@@ -118,15 +141,15 @@ export function controlsScreen(onBack: () => void): Screen {
   );
 
   function refresh(): void {
-    const isTable = view === 'table';
-    keyboard.hidden = isTable;
-    table.hidden = !isTable;
+    keyboard.hidden = view === 'table' || view === 'skills';
+    table.hidden = view !== 'table';
+    skills.hidden = view !== 'skills';
     const column = view === 'without' ? 1 : 0;
     for (const { node, key, text } of labels) {
       node.textContent = text[column];
       key.classList.toggle('is-used', text[column] !== '');
     }
-    notes.replaceChildren(...NOTES[view === 'without' ? 'without' : 'with'].map((t) => h('p', {}, t)));
+    notes.replaceChildren(...NOTES[view === 'table' ? 'with' : view].map((t) => h('p', {}, t)));
   }
 
   const tabs = choice<View>(
@@ -134,6 +157,7 @@ export function controlsScreen(onBack: () => void): Screen {
     [
       { value: 'with', content: ['With the ball'] },
       { value: 'without', content: ['Without the ball'] },
+      { value: 'skills', content: ['Skill moves'] },
       { value: 'table', content: ['Full table'] },
     ],
     view,
@@ -161,7 +185,7 @@ export function controlsScreen(onBack: () => void): Screen {
     { class: 'screen', 'aria-label': 'Controls' },
     screenHead('Controls', onBack),
     ticket(
-      [tabs.el, keyboard, table],
+      [tabs.el, keyboard, skills, table],
       [
         combos,
         notes,

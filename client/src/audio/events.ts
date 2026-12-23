@@ -4,7 +4,7 @@ import type { EventType, MatchEvent, Side } from '../../../shared/types.ts';
 import type { Mixer, Voice } from './mixer.ts';
 import type { WhistleCall } from './sounds.ts';
 import { react } from './crowd.ts';
-import { bounce, card, catchBall, kick, net, post, tackle, whistle, whistleLength } from './sounds.ts';
+import { bounce, card, catchBall, kick, net, post, tackle, touch, whistle, whistleLength } from './sounds.ts';
 
 type Handler = (ev: MatchEvent, mySide: Side | -1) => void;
 
@@ -42,7 +42,7 @@ export function createEventSounds(m: Mixer): Handler {
   const handlers: Record<EventType, Handler> = {
     whistle: () => blow('short'),
     kick: (ev) => kick(m, ev.power),
-    touch: (ev) => kick(m, ev.power * 0.25),
+    touch: (ev) => touch(m, ev.power),
     bounce: (ev) => bounce(m, ev.power),
     post: (ev) => {
       post(m, ev.power);

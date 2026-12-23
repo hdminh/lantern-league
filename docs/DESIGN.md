@@ -9,7 +9,7 @@ It uses a familiar keyboard layout for the genre. Its name, clubs, players, stad
 - Vs AI with three difficulty levels.
 - Online 1v1: create a room, send the code, play. The server owns the match.
 - Two 4-minute halves, offside, fouls, cards, corners, throw-ins, free kicks, penalties.
-- Eight invented clubs. Ratings affect speed, passing, shooting and tackling.
+- Eight invented clubs. Ratings affect speed, dribbling and first touch, passing, shooting, tackling and goalkeeping.
 - Not included: player cards, transfers, accounts, ranked play.
 
 ## Controls
@@ -22,14 +22,19 @@ It uses a familiar keyboard layout for the genre. Its name, clubs, players, stad
 | A | Long pass, cross | Slide tackle |
 | W | Through ball | Keeper rushes out |
 | D | Shoot | Hold to press |
-| C | Shield | Jockey |
+| C | Shield, stop a pass dead | Jockey |
 | Q | Modifier | Hold for second-man press |
 | Space | | Standing tackle |
 | Z | Modifier | |
 | Shift + arrows | Skill move | Switch by direction |
 
 Combos: Q+W lofted through ball, Z+D finesse shot, Q+D chip, Z+W one-two. Esc pauses.
-Kicks charge while the key is held and leave on release.
+Kicks charge while the key is held and leave on release. While the ball rolls ahead of the player, the kick waits for his
+next contact with it.
+
+The skill move depends on the arrow, seen from where the player faces, and on his speed. Shift+Z+arrow is an elastico and
+Shift+Q+arrow a rainbow flick, which only goes forward or diagonal. S pressed while D is still held is a fake shot. An arrow
+pressed as the ball arrives gives the direction of the first touch. `docs/PHYSICS.md` has the full list.
 
 ## Player switching
 
@@ -46,8 +51,9 @@ Kicks charge while the key is held and leave on release.
 
 ## Difficulty
 
-The level changes the machine's thinking time, aim error, running speed and its chances in duels and saves
-(`shared/engine/ctx.ts`, `shared/engine/ai.ts`). Team-mates of a human always play at the middle level.
+The level changes the machine's thinking time, the error of its kicks and touches, its running speed, its chances in duels,
+and how fast and how far its keeper reaches (`shared/engine/ctx.ts`, `shared/engine/ai.ts`). Team-mates of a human always
+play at the middle level.
 `npm run sim` and `node test/human.ts` measure the effect of a change.
 
 ## Look and feel

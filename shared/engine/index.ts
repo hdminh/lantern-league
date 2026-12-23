@@ -100,8 +100,8 @@ export function step(cfg: MatchConfig, s: GameState, inputs: readonly [number, n
     m.cycleT = Math.max(0, m.cycleT - DT);
     if (m.cycleT === 0) m.cycle = 0;
     m.lostT += DT;
-    // A first-time kick waits for as long as our own pass is still on its way.
-    if (!passInFlight(side)) m.buffer.t = Math.max(0, m.buffer.t - DT);
+    // A first-time kick waits for as long as our own pass is still on its way, or until the foot is back at the ball.
+    if ((!passInFlight(side) || b.kind === 'touch') && b.owner !== m.active) m.buffer.t = Math.max(0, m.buffer.t - DT);
     if (m.buffer.t === 0) m.buffer.key = 0;
 
     const had = m.attacking;

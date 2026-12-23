@@ -108,6 +108,8 @@ export function createRenderer(canvas: HTMLCanvasElement): InspectableRenderer {
   let width = 1;
   let height = 1;
   let clock = 0;
+  /** Match time of the last frame. */
+  let shownTime = -1;
   let shownCut = -1;
   let hasMatch = false;
   let turfDebt = 0;
@@ -119,6 +121,7 @@ export function createRenderer(canvas: HTMLCanvasElement): InspectableRenderer {
 
   const ballAt = new THREE.Vector3();
   const ballVel = new THREE.Vector3();
+  const ballSpin = new THREE.Vector3();
   const handsAt = new THREE.Vector3();
   const activeAt = new THREE.Vector3();
   const nextAt = new THREE.Vector3();
@@ -205,10 +208,15 @@ export function createRenderer(canvas: HTMLCanvasElement): InspectableRenderer {
     const to = cur.ball;
     ballAt.set(from.x + (to.x - from.x) * a, from.y + (to.y - from.y) * a, from.z + (to.z - from.z) * a);
     ballVel.set(to.vx, to.vy, to.vz);
+    // The turn is summed up over the frames, so it must stop when the match does: on pause, or while the opponent is away.
+    const still = time === shownTime || (from.x === to.x && from.y === to.y && from.z === to.z && prev.tick === cur.tick);
+    shownTime = time;
+    if (still) ballSpin.set(0, 0, 0);
+    else ballSpin.set(from.wx + (to.wx - from.wx) * a, from.wy + (to.wy - from.wy) * a, from.wz + (to.wz - from.wz) * a);
     const holder = to.owner >= 0 ? cur.players[to.owner] : null;
     const inHands = holder !== null && !holder.off && (holder.act === Act.GkHold || holder.act === Act.ThrowHold);
     if (inHands) players.hands(holder.id, handsAt);
-    ball.update(ballAt, ballVel, inHands ? handsAt : null, dt, snap, rig.camera);
+    ball.update(ballAt, ballVel, inHands ? handsAt : null, dt, snap, rig.camera, ballSpin);
 
     const goal = cur.phase === 'goal' ? cur.goals[cur.goals.length - 1] : undefined;
     const scorer = goal && cur.phaseT > NET_TIME && goal.player >= 0 && !cur.players[goal.player].off ? players.position(goal.player, scorerAt) : null;

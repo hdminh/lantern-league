@@ -19,7 +19,20 @@ export const ballGap = (p: PlayerState): number => dist(p.x, p.z, ctx.s.ball.x, 
 export function atFeet(p: PlayerState): boolean {
   const b = ctx.s.ball;
   if (b.owner !== p.id) return false;
-  return p.act === Act.GkHold || isSkill(p.act) || (ballGap(p) < REACH + 0.1 && b.y < 1.9);
+  if (p.act === Act.GkHold) return true;
+  return b.noTouch !== p.id && ballGap(p) < REACH + (kickAsked(p) ? 0.35 : 0.1) && b.y < 1.9;
+}
+
+/** A human has let go of a kick key and waits for the foot. He stretches for the ball then. */
+function kickAsked(p: PlayerState): boolean {
+  const m = ctx.s.sides[p.side];
+  return ctx.cfg.control[p.side] === 'human' && m.active === p.id && m.buffer.key !== 0;
+}
+
+/** The wanted direction is far from the way the ball rolls. */
+function turning(w: Wish): boolean {
+  const b = ctx.s.ball;
+  return w.v > 0.5 && len(b.vx, b.vz) > 0.8 && Math.abs(angDiff(Math.atan2(b.vz, b.vx), Math.atan2(w.z, w.x))) > 0.45;
 }
 
 /** Direction (unit) and speed the carrier wants. */
@@ -100,6 +113,11 @@ export function steerCarrier(p: PlayerState): void {
   const gap = ballGap(p);
   const speed = len(b.vx, b.vz);
   if (wish.v < 0.3 && gap < 0.8 && speed < 0.5) return;
+  if (gap > REACH && (turning(wish) || kickAsked(p))) {
+    // Straight to the ball: nothing else can be done before the foot is there.
+    run(p, b.x + b.vx * 0.12 - p.x, b.z + b.vz * 0.12 - p.z, sprintSpeed(p), i.face);
+    return;
+  }
   const left = clamp(p.touchDur - p.touchT, 0.1, 0.45);
   // Where the ball will be by then.
   let cx = b.x + b.vx * left;
@@ -189,7 +207,7 @@ export function dribble(p: PlayerState): void {
   const b = s.ball;
   const gap = ballGap(p);
   const v = len(p.vx, p.vz);
-  if (gap > 2.3 + v * 0.14) {
+  if (gap > 2.3 + v * 0.14 || (gap > REACH && b.y > 1.2)) {
     lose(p, true);
     return;
   }
@@ -204,7 +222,7 @@ export function dribble(p: PlayerState): void {
     humanKick(p, key, charge, mods, dir);
     return;
   }
-  if (gap > REACH || b.y > 0.8 || b.noTouch === p.id || p.touchT < QUICKEST) return;
+  if (gap > REACH + (turning(wish) ? 0.35 : 0) || b.y > 0.8 || b.noTouch === p.id || p.touchT < QUICKEST) return;
   const bv = len(b.vx, b.vz);
   let due = p.touchT >= p.touchDur;
   let turn = 0;

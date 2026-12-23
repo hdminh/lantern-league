@@ -80,7 +80,8 @@ export function ownerSide(): Side | -1 {
 /** The ball is loose, but this side's own pass is on its way to a team-mate. */
 export function passInFlight(side: Side): boolean {
   const b = ctx.s.ball;
-  return b.owner < 0 && b.target >= 0 && (b.target < 11 ? 0 : 1) === side && b.kickT < 3.2;
+  // A touch that ran away is only for a moment still a ball for the man who lost it.
+  return b.owner < 0 && b.target >= 0 && (b.target < 11 ? 0 : 1) === side && b.kickT < (b.kind === 'touch' ? 0.8 : 3.2);
 }
 
 export const hasBall = (side: Side): boolean => ownerSide() === side || passInFlight(side);
