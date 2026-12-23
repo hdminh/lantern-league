@@ -149,7 +149,9 @@ export function shoot(p: PlayerState, aimZ: number, aimY: number, power: number,
   }
   dir += wobble(p, dir, r.shooting, base, 5);
   const y = aimY + gauss(cfg.seed, s.tick, p.id, 6) * (0.12 + d * 0.012 + Math.max(0, power - 0.8) * 1.6);
-  const vy = (Math.max(BALL_R, y) - b.y + 0.5 * GRAVITY * t * t) / t;
+  // Next to the goal the time is so short that a small rise would need a huge speed. Limit only the rise:
+  // the part that makes up for gravity grows with the distance.
+  const vy = clamp((Math.max(BALL_R, y) - b.y) / t, -v * 0.6, v * 0.4) + 0.5 * GRAVITY * t;
   if (kind === 'header') s.stats[p.side].passes--; // launch counts headers as passes
   launch(p, Math.cos(dir) * v, vy, Math.sin(dir) * v, spin, kind, -1);
   b.shooter = p.id;
@@ -180,6 +182,8 @@ export function deflect(p: PlayerState, vx: number, vy: number, vz: number, rebo
   b.kind = 'touch';
   b.kickT = 0;
   b.target = -1;
+  // A touch by the shooter's own side is a new ball, not the same shot.
+  if (b.shooter >= 0 && ctx.s.players[b.shooter].side === p.side) b.shooter = -1;
   b.lastTouch = p.id;
   b.noTouch = p.id;
   b.noTouchT = 0.3;
@@ -373,7 +377,7 @@ export function humanKick(p: PlayerState, key: number, power: number, mods: numb
     else {
       // Never clear towards the own goal: an arrow that points back only chooses the side.
       const fwd = s.attack[p.side];
-      clearBall(p, d.x * fwd < -0.1 ? Math.atan2(d.z, fwd * 0.6) : d.any ? dir : Math.atan2(0, fwd));
+      clearBall(p, d.x * fwd < 0.1 ? Math.atan2(d.z, fwd * 0.35) : dir);
     }
     return;
   }

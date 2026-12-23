@@ -3,7 +3,6 @@ import { Act } from '../types.ts';
 import { CYCLE_TIME, HX, MANUAL_LOCK } from '../constants.ts';
 import { ctx, free, meet, ownerSide, passInFlight, sprintSpeed } from './ctx.ts';
 import { angDiff, dist, len } from './math.ts';
-import { isRestart } from './rules.ts';
 
 /** Seconds until a player is useful in defence. Lower is better. */
 export function defendTime(p: PlayerState): number {
@@ -48,8 +47,8 @@ export function bestDefender(side: Side, exclude: number): number {
 export function updateNext(side: Side): void {
   const { s } = ctx;
   const m = s.sides[side];
-  // No marker while S cannot switch: at a penalty, and until the players are placed.
-  if (s.phase === 'penalty' || (s.taker < 0 && isRestart(s.phase))) {
+  // No marker while S cannot switch: at a penalty, after a goal or whistle, until the players are placed.
+  if (s.phase !== 'play' && (s.phase === 'penalty' || s.taker < 0)) {
     m.next = -1;
     return;
   }

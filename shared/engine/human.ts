@@ -54,6 +54,11 @@ export function humanTick(side: Side, input: number): HumanTick {
   const press = down & ~m.latch;
   const on = held & ~m.latch;
 
+  if ((held & Key.Cancel) !== 0) {
+    m.chargeKey = 0;
+    m.charge = 0;
+  }
+
   if (m.active < 0) return out;
   const me = s.players[m.active];
   if (s.phase === 'penalty' && !attacking) m.dive = held & (Key.Up | Key.Down);
@@ -149,7 +154,8 @@ function restartControl(me: PlayerState, side: Side, on: number): void {
     if (throwIn && gap < 2.1) {
       // Players keep their places at a throw-in, so one of them may stand too close. He steps away,
       // and always into the pitch, also when he ran the ball out himself.
-      const along = me.x - s.spotX;
+      const nearFlag = Math.abs(s.spotX) > HX - 4;
+      const along = nearFlag ? -Math.sign(s.spotX) : me.x - s.spotX;
       if ((me.z - s.spotZ) * inward > 0.6) run(me, along, me.z - s.spotZ, jogSpeed(me));
       else goTo(me, s.spotX + Math.sign(along || 1) * 1.6, s.spotZ + inward * 1.9, jogSpeed(me));
       return;

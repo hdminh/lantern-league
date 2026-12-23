@@ -25,7 +25,9 @@ export function gain(p: PlayerState): void {
   b.spin = 0;
   b.vy = 0;
   b.offside = 0;
-  b.shooter = -1;
+  // Stopping a shot from behind the own goal line drags the ball in. That stays the shooter's goal.
+  const behind = -prog(p.side, p.x) > HX;
+  if (!behind || b.shooter < 0 || s.players[b.shooter].side === p.side) b.shooter = -1;
   b.noTouch = -1;
   dropBuffer(p);
   p.runT = 0;

@@ -66,7 +66,39 @@ describe('throw-ins', () => {
   });
 });
 
+describe('throw-in positions', () => {
+  it('the taker stops on the spot, so a key pressed then is played at once', () => {
+    for (let gap = 8; gap <= 32; gap += 4) {
+      const r = restart('throwin', 0, 0, HZ);
+      for (const p of r.s.players) if (p.side === 0 && p.slot > 0) Object.assign(p, { x: -Math.sqrt(gap * gap - 49) - p.slot * 0.01, z: HZ - 7 });
+      expect(r.until((s) => s.taker >= 0 && s.players[s.taker].act === Act.ThrowHold, 400)).toBe(true);
+      r.run(20).tap(Pass, 6, Up);
+      expect([gap, r.until((s) => s.phase === 'play', 4)]).toEqual([gap, true]);
+    }
+  });
+
+  it('beside the corner flag a defender steps back onto the pitch', () => {
+    for (const keys of [0, Up]) {
+      const r = new Rig().give(6, 48, 31);
+      expect(r.until((s) => s.phase === 'throwin', 200, Down | Right | Sprint)).toBe(true);
+      expect(r.until((s) => s.taker >= 0, 90, keys)).toBe(true);
+      r.run(90, keys);
+      expect(Math.abs(r.s.players[6].x)).toBeLessThan(HX);
+      expect(Math.abs(r.s.players[6].z)).toBeLessThan(HZ);
+    }
+  });
+});
+
 describe('keys', () => {
+  it('a charging kick is dropped, not played, when the page loses the keyboard', () => {
+    for (const key of [Pass, Shoot, Long]) {
+      const r = new Rig().give(9, 20, 0).run(12, key).run(1, Key.Cancel).run(20);
+      expect(r.s.ball.owner).toBe(9);
+      expect(r.s.sides[0].chargeKey).toBe(0);
+      expect(r.tap(key, 5).s.ball.owner).not.toBe(9);
+    }
+  });
+
   it('D towards the own goal clears the ball forward', () => {
     for (let seed = 0; seed < 40; seed++) {
       const r = new Rig({ seed }).give(6, -20, 0).run(10, Left).tap(Shoot, 8, Left);
@@ -208,6 +240,60 @@ describe('rules', () => {
     Object.assign(r.s, { phase: 'fulltime', phaseT: 0 });
     r.run(180);
     expect(r.s.ball.y).toBeLessThan(0.3);
+  });
+
+  it('a defender behind his goal line cannot turn a shot into an own goal', () => {
+    let goals = 0;
+    for (let seed = 0; seed < 300; seed++) {
+      const r = new Rig({ seed }).give(9, 40, 0).put(11, 51, -20).put(13, HX + 0.4 + (seed % 5) * 0.2, 0);
+      loose(r, 50, (seed % 5) * 0.2, { vx: 8 + (seed % 6), lastTouch: 9, shooter: 9, kind: 'shot', kickT: 0.4 });
+      r.until((s) => s.phase !== 'play', 60);
+      for (const g of r.s.goals) {
+        goals++;
+        expect(g).toMatchObject({ own: false, player: 9 });
+      }
+    }
+    expect(goals).toBeGreaterThan(20);
+  });
+
+  it('there are never more shots on target than shots', () => {
+    for (let seed = 1; seed <= 6; seed++) {
+      const cfg = config({ seed: seed * 977, control: ['ai', 'ai'], difficulty: (seed % 3) as 0 | 1 | 2, halfSeconds: 60 });
+      const s = createState(cfg);
+      while (s.phase !== 'fulltime') {
+        step(cfg, s, [0, 0]);
+        for (const t of s.stats) expect(t.onTarget).toBeLessThanOrEqual(t.shots);
+      }
+    }
+  });
+
+  it('a soft shot or free kick from far away still arrives at goal height', () => {
+    for (const phase of ['play', 'freekick'] as const) {
+      let high = 0;
+      for (let seed = 0; seed < 40; seed++) {
+        const r = new Rig({ seed }).give(9, HX - 28, 0);
+        // Nobody may touch the ball on the way.
+        for (const p of r.s.players) if (p.id !== 9) p.z = -33;
+        if (phase === 'freekick') {
+          Object.assign(r.s, { phase, phaseT: 2, taker: 9, restartSide: 0, spotX: HX - 28, spotZ: 0 });
+          r.s.ball.owner = -1;
+        }
+        r.tap(Shoot, 8, Up);
+        let y = 0;
+        for (let i = 0; i < 180 && r.s.phase !== 'goal' && r.s.ball.x < HX - 1; i++) y = r.run(1).s.ball.y;
+        if (y > 0.6) high++;
+      }
+      expect([phase, high >= 20]).toEqual([phase, true]);
+    }
+  });
+
+  it('a point-blank shot does not fly into the sky', () => {
+    for (let seed = 0; seed < 30; seed++) {
+      const r = new Rig({ seed }).give(9, 51, -2.5).tap(Shoot, 50, Up);
+      let top = 0;
+      for (let i = 0; i < 90; i++) top = Math.max(top, r.run(1).s.ball.y);
+      expect(top).toBeLessThan(9);
+    }
   });
 
   it('every completed pass is counted once', () => {

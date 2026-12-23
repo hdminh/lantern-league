@@ -11,6 +11,7 @@ import { CODE_ALPHABET, CODE_LENGTH, randomCode } from '../server/codes.ts';
 import { createServer } from '../server/index.ts';
 import type { GameServer, ServerOptions } from '../server/index.ts';
 import { InputQueue } from '../server/inputQueue.ts';
+import { Rig } from './helpers.ts';
 import { rankAdapters } from '../server/lan.ts';
 import { MAX_PAYLOAD, cleanName, parseClientMsg } from '../server/messages.ts';
 import { Room } from '../server/room.ts';
@@ -647,8 +648,20 @@ describe('input queue', () => {
     q.push(1, [Key.Up, Key.Up]);
     const seen = Array.from({ length: 60 }, () => q.next());
     expect(seen.slice(0, 25)).toEqual(Array(25).fill(Key.Up));
-    expect(seen.at(-1)).toBe(0);
+    expect(seen.at(-1)).toBe(Key.Cancel);
     expect(q.ack).toBe(2);
+  });
+
+  test('a client that goes silent while a kick charges does not kick', () => {
+    for (const [end, owner] of [[Key.Cancel, 9], [0, -1]] as const) {
+      const r = new Rig().give(9, 10, 0);
+      const q = new InputQueue();
+      q.push(1, Array(12).fill(Key.Shoot));
+      for (let i = 0; i < 12; i++) r.run(1, q.next());
+      if (end === 0) q.push(13, [0]);
+      for (let i = 0; i < 60; i++) r.run(1, q.next());
+      expect([end, r.s.ball.owner]).toEqual([end, owner]);
+    }
   });
 
   test('a lone input is used after a short wait', () => {

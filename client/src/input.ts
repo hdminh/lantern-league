@@ -45,6 +45,8 @@ export function toWorld(mask: number, flip: boolean): number {
 export function createInput(active: () => boolean): Input {
   const held = new Set<string>();
   let tapped = 0;
+  /** Keys were dropped, not released. The next tick says so, or a charging kick would be played. */
+  let dropped = false;
 
   const onDown = (e: KeyboardEvent): void => {
     // Leave browser and system shortcuts alone.
@@ -66,9 +68,10 @@ export function createInput(active: () => boolean): Input {
   const onUp = (e: KeyboardEvent): void => {
     held.delete(e.code);
     // macOS drops key-up events for other keys while Command is held.
-    if (e.key === 'Meta') held.clear();
+    if (e.key === 'Meta') clear();
   };
   const clear = (): void => {
+    dropped = true;
     held.clear();
     tapped = 0;
   };
@@ -82,8 +85,9 @@ export function createInput(active: () => boolean): Input {
 
   return {
     read(flip) {
-      let mask = tapped;
+      let mask = tapped | (dropped ? Key.Cancel : 0);
       tapped = 0;
+      dropped = false;
       for (const c of held) mask |= CODES[c];
       return toWorld(mask, flip);
     },

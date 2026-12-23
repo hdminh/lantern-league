@@ -1,4 +1,4 @@
-import { ALL_KEYS } from '../shared/types.ts';
+import { ALL_KEYS, Key } from '../shared/types.ts';
 
 /** Entries to hold before consuming again after the queue ran dry. */
 const JITTER_TICKS = 2;
@@ -56,7 +56,8 @@ export class InputQueue {
     if (this.entries.length === 0) {
       this.buffering = true;
       this.waited = 0;
-      if (++this.dry >= RELEASE_AFTER) this.last = 0;
+      // A hidden tab or a lost network sends nothing. Let go of the keys without playing a charging kick.
+      if (++this.dry >= RELEASE_AFTER) this.last = Key.Cancel;
       return this.last;
     }
     this.dry = 0;

@@ -68,7 +68,9 @@ const WALK_LIMIT = 2.6;
 export function walkToLine(p: PlayerState): number {
   const { s } = ctx;
   const left = Math.max(0.25, WALK_LIMIT - 0.35 - readyT());
-  return clamp(dist(p.x, p.z, s.spotX, s.spotZ) / left, sprintSpeed(p) * 1.1, 13);
+  const d = dist(p.x, p.z, s.spotX, s.spotZ);
+  // Slow down in time, or he slides past the spot.
+  return Math.min(clamp(d / left, sprintSpeed(p) * 1.1, 13), 1.5 + Math.sqrt(20 * d));
 }
 
 function chooseTaker(): number {
@@ -168,7 +170,7 @@ export function tickPhase(): void {
         // On the line even when he stands behind it: outside, the throw would count as out again.
         b.z = clamp(p.z, -HZ, HZ);
         b.y = 2.15;
-      }
+      } else if (p.act === Act.ThrowHold) setAct(p, Act.Move, 0); // pushed off the spot: walk back
     }
     return;
   }
@@ -225,7 +227,9 @@ function scoreGoal(goalSign: number): void {
   const added = late < 0 ? 0 : Math.floor((late / cfg.halfSeconds) * 45) + 1;
   s.goals.push({ side, player, minute, added, own });
   if (!own) {
-    s.stats[side].onTarget++;
+    // A parry that still went in was counted with the save.
+    const parried = mine(shooter) && b.kind === 'touch' && last >= 0 && !mine(last) && s.players[last].slot === 0;
+    if (!parried) s.stats[side].onTarget++;
     if (!mine(shooter)) s.stats[side].shots = Math.max(s.stats[side].shots, s.stats[side].onTarget);
   }
   s.phase = 'goal';

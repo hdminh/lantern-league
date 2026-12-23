@@ -134,7 +134,8 @@ describe('restarts', () => {
     const cases = [['penalty', HX - 11, 0, Shoot], ['kickoff', 0, 0, Pass], ['corner', HX - 0.4, HZ - 0.4, Long], ['throwin', 0, HZ, Pass]] as const;
     for (const [phase, x, z, key] of cases) {
       const r = placed(restart(phase, 0, x, z)).tap(key, 6);
-      expect([phase, r.until((s) => s.phase === 'play', 200)]).toEqual([phase, true]);
+      // The thrower comes from 35 m away here, so he needs most of this time to walk.
+      expect([phase, r.until((s) => s.phase === 'play', 220)]).toEqual([phase, true]);
     }
   });
 

@@ -38,10 +38,11 @@ export const Key = {
   ModZ: 2048, // Z
   Tackle: 4096, // Space
   Skill: 8192, // Shift
+  Cancel: 16384, // no key: the page lost the keyboard, so a kick that is still charging must not be played
 } as const;
 
 export const DIR_MASK = 15;
-export const ALL_KEYS = 16383;
+export const ALL_KEYS = 32767;
 
 export type Phase =
   | 'kickoff'

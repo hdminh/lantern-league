@@ -1,4 +1,5 @@
 import type { GameState, MatchConfig, MatchEvent, RoomInfo, Side } from '../../shared/types.ts';
+import { Key } from '../../shared/types.ts';
 import { DEFAULT_HALF_SECONDS, DT } from '../../shared/constants.ts';
 import { pickKits } from '../../shared/teams.ts';
 import { createAudio } from './audio/index.ts';
@@ -308,13 +309,13 @@ function frame(now: number): void {
     return;
   }
 
-  // Online play never pauses: the server keeps running, so keep sending an empty mask.
+  // Online play never pauses: the server keeps running, so keep sending a mask without keys.
   const frozen = mode === 'local' && paused;
   if (!frozen) {
     bank += dt;
     while (bank >= DT) {
       bank -= DT;
-      const held = playing() ? input.read(me === 1) : 0;
+      const held = playing() ? input.read(me === 1) : Key.Cancel;
       if (mode === 'local' && local) {
         for (const e of local.tick(held)) dispatch(e);
       } else net?.tick(held);
