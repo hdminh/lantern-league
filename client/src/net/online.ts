@@ -16,6 +16,8 @@ const MAX_UNANSWERED = 10;
 /** Slightly longer than the seat is kept on the server. */
 const RECONNECT_FOR = 22_000;
 const CONNECT_TIMEOUT = 5000;
+/** Pause between two tries to reach a server that is starting up. */
+const WAKE_PAUSE = 1500;
 
 interface SavedSeat {
   code: string;
@@ -46,12 +48,15 @@ export function savedRoom(): string | null {
   return loadSeat()?.code ?? null;
 }
 
-export function createOnline(url: string, h: OnlineHandlers): OnlineClient {
+/** wakeMs: how long create and join keep trying while the server cannot be reached. */
+export function createOnline(url: string, h: OnlineHandlers, wakeMs = 0): OnlineClient {
   let ws: WebSocket | null = null;
   /** Kept in memory as well, so a reconnect does not depend on storage. */
   let seat: SavedSeat | null = null;
   let retryUntil = 0;
   let retries = 0;
+  /** Until then a create or join is tried again. */
+  let wakeUntil = 0;
   let retryTimer: ReturnType<typeof setTimeout> | undefined;
   let connectTimer: ReturnType<typeof setTimeout> | undefined;
   let pingTimer: ReturnType<typeof setInterval> | undefined;
@@ -112,10 +117,10 @@ export function createOnline(url: string, h: OnlineHandlers): OnlineClient {
       if (ws === socket && typeof e.data === 'string') receive(e.data);
     };
     socket.onclose = (e: CloseEvent) => {
-      if (ws === socket) lost(e.code, opened);
+      if (ws === socket) lost(e.code, opened, hello);
     };
     connectTimer = setTimeout(() => {
-      if (ws === socket && !opened) lost(1006, false);
+      if (ws === socket && !opened) lost(1006, false, hello);
     }, CONNECT_TIMEOUT);
   }
 
@@ -128,12 +133,18 @@ export function createOnline(url: string, h: OnlineHandlers): OnlineClient {
     send({ t: 'ping', c: performance.now() });
   }
 
-  function lost(code: number, opened: boolean): void {
+  /** hello: what this connection was opened for. */
+  function lost(code: number, opened: boolean, hello?: ClientMsg): void {
     detach();
     if (code === CLOSE_REPLACED) {
       // No onConnection(false) here: that reads as "reconnecting", and this client will not.
       forget();
       h.onError('replaced', 'This match was opened in another tab.');
+      return;
+    }
+    if (!seat && !opened && hello && performance.now() < wakeUntil) {
+      h.onWaking?.();
+      retryTimer = setTimeout(() => connect(hello), WAKE_PAUSE);
       return;
     }
     if (!seat) {
@@ -306,6 +317,7 @@ export function createOnline(url: string, h: OnlineHandlers): OnlineClient {
 
   function enter(hello: ClientMsg): void {
     leave();
+    wakeUntil = performance.now() + wakeMs;
     connect(hello);
   }
 

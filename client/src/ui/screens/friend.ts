@@ -11,11 +11,15 @@ export interface FriendScreen extends Screen {
   prefill(code: string): void;
   /** The server answered or refused, so the buttons work again. */
   settle(): void;
+  /** The server is starting up, so the current request may take a minute. */
+  waking(): void;
   /** Show a message until the next request. */
   tell(text: string): void;
 }
 
 const PENDING_MS = 8000;
+/** Longer than one try to connect, because every try starts this wait again. */
+const WAKING_MS = 15_000;
 const KEYBOARD_HINT = 'Switch your keyboard to English to type the code.';
 
 /** Shown on a plain file host: better a clear reason than buttons that cannot work. */
@@ -111,13 +115,19 @@ export function friendScreen(host: Host): FriendScreen {
     joinButton.disabled = cleanCode(code.value).length !== CODE_LENGTH;
   }
 
-  function wait(text: string): void {
-    status.textContent = text;
+  function wait(text: string, ms = PENDING_MS): void {
+    if (status.textContent !== text) status.textContent = text;
     asked = true;
+    window.clearTimeout(pending);
     pending = window.setTimeout(() => {
       stopWaiting('No answer from the server. Check the connection and try again.');
-    }, PENDING_MS);
+    }, ms);
     refresh();
+  }
+
+  function waking(): void {
+    // The answer is only expected while somebody still waits for it on this screen.
+    if (pending !== 0) wait('The game server was asleep and is starting. This takes about a minute…', WAKING_MS);
   }
 
   function stopWaiting(text: string): void {
@@ -195,6 +205,7 @@ export function friendScreen(host: Host): FriendScreen {
     el,
     back,
     settle,
+    waking,
     tell: stopWaiting,
     shown: () => {
       name.value = host.settings().playerName;

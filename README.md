@@ -43,6 +43,9 @@ WebSocket on the same port. Run `npm run build` once, then `npm start`.
 | `TRUST_PROXY=1` | Read the player's address from the last `X-Forwarded-For` entry. Needed behind a proxy or on a hosting platform, because sockets, waiting rooms and wrong codes are limited per address. Leave it off without a proxy. |
 | `ALLOWED_ORIGINS` | Comma-separated origins, such as `https://play.example.com`, that may connect. Only needed when a proxy changes the `Host` header or the page comes from another address. |
 
+`render.yaml` describes such a host on [Render](https://render.com)'s free plan. That server sleeps after 15 minutes
+without players and needs about a minute to wake up. The page wakes it early and keeps trying until it answers.
+
 The page can also live on a plain file host. Build it with `VITE_SERVER_URL=wss://your-server/ws` to use a server
 elsewhere (and add the page to `ALLOWED_ORIGINS` there), or with `VITE_SERVER_URL=none` for play against the AI only.
 Pushing to `main` publishes the second kind on GitHub Pages, see `.github/workflows/pages.yml`.

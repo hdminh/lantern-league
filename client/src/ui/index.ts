@@ -229,6 +229,7 @@ export function createUi(root: HTMLElement, act: (a: UiAction) => void, audio: G
       open('friend');
       friend.tell(note);
     },
+    setWaking: () => friend.waking(),
     showMatch(cfg, info) {
       inMatch = true;
       paused = false;

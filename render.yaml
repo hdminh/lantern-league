@@ -1,0 +1,21 @@
+# Game server on Render (https://render.com). It only runs online matches; the page itself is on GitHub Pages.
+services:
+  - type: web
+    name: lantern-league
+    runtime: node
+    plan: free
+    region: singapore
+    branch: main
+    buildCommand: npm ci --include=dev && npm run build
+    startCommand: node server/index.ts
+    healthCheckPath: /
+    autoDeployTrigger: commit
+    envVars:
+      - key: NODE_VERSION
+        value: "24"
+      - key: PUBLIC
+        value: "1"
+      - key: TRUST_PROXY
+        value: "1"
+      - key: ALLOWED_ORIGINS
+        value: https://hdminh.github.io

@@ -93,6 +93,8 @@ export interface GameUi {
   showJoin(code: string): void;
   /** The Play a friend screen with a message that stays, for example why a room is gone. */
   showFriend(note: string): void;
+  /** The server is starting up, so a request made on the Play a friend screen takes longer. */
+  setWaking(): void;
   showMatch(cfg: MatchConfig, info: MatchViewInfo): void;
   /** Every frame during a match. Must be cheap: touch the DOM only when a value changes. */
   updateHud(cfg: MatchConfig, state: GameState, info: MatchViewInfo): void;
@@ -121,6 +123,8 @@ export interface OnlineHandlers {
   onEnd(reason: 'done' | 'forfeit' | 'left', winner: Side | -1): void;
   onError(code: string, message: string): void;
   onConnection(up: boolean): void;
+  /** The server has not answered yet and may be starting up. Called again on every new try. */
+  onWaking?(): void;
 }
 
 export interface OnlineClient {
@@ -141,4 +145,4 @@ export interface OnlineClient {
   close(): void;
 }
 
-/** export function createOnline(url: string, h: OnlineHandlers): OnlineClient */
+/** export function createOnline(url: string, h: OnlineHandlers, wakeMs?: number): OnlineClient */

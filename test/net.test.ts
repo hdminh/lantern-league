@@ -585,6 +585,41 @@ describe('online client', () => {
     offline.create('X', TEAMS[0].id, true);
     await until('no server', () => nowhere.errors.includes('connection'));
   });
+
+  test('a server that is still starting: create keeps trying, and leaving stops that', async () => {
+    const probe = createServer();
+    const port = await probe.listen(0, '127.0.0.1');
+    await probe.close();
+    const url = `ws://127.0.0.1:${port}/ws`;
+
+    const rec = recorder();
+    let tries = 0;
+    const host = createOnline(url, { ...rec.handlers, onWaking: () => tries++ }, 20_000);
+    cleanup.push(() => host.close());
+    host.create('Host', TEAMS[0].id, true);
+    const gone = recorder();
+    let others = 0;
+    const quitter = createOnline(url, { ...gone.handlers, onWaking: () => others++ }, 20_000);
+    cleanup.push(() => quitter.close());
+    quitter.create('Quitter', TEAMS[1].id, true);
+    await until('both wait', () => tries > 0 && others > 0);
+    quitter.leave();
+
+    const server = createServer();
+    cleanup.push(() => server.close());
+    await server.listen(port, '127.0.0.1');
+    await until('room', () => rec.room() !== null);
+    await wait(1800);
+    expect(rec.errors).toEqual([]);
+    expect(gone.room()).toBeNull();
+    expect(server.roomCount()).toBe(1);
+
+    const patient = recorder();
+    const never = createOnline('ws://127.0.0.1:1/ws', patient.handlers, 1000);
+    cleanup.push(() => never.close());
+    never.create('X', TEAMS[0].id, true);
+    await until('gives up in the end', () => patient.errors.includes('connection'));
+  });
 });
 
 test('tick rate assumption used by the tests', () => {

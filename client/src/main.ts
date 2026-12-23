@@ -9,7 +9,7 @@ import { createLocal } from './local.ts';
 import type { LocalMatch } from './local.ts';
 import { createOnline, savedRoom } from './net/online.ts';
 import { createRenderer } from './render/index.ts';
-import { SERVER_URL } from './server.ts';
+import { SERVER_URL, WAKE_MS, wakeServer } from './server.ts';
 import { createUi, showProblem } from './ui/index.ts';
 
 type Mode = 'menu' | 'local' | 'online';
@@ -165,7 +165,8 @@ function online(): OnlineClient {
       // Once the connection is back, the server sends the room again.
       else if (ended && !up) showRematch();
     },
-  });
+    onWaking: () => ui.setWaking(),
+  }, WAKE_MS);
   return net;
 }
 
@@ -360,6 +361,7 @@ if (SERVER_URL && (invitedElsewhere || !online().tryResume())) {
   closeNet();
   if (invite) ui.showJoin(invite);
 }
+wakeServer();
 requestAnimationFrame(frame);
 
 // Read-only view for automated play tests in development builds.
