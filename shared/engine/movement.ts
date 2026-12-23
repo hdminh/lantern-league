@@ -1,0 +1,195 @@
+import type { PlayerState } from '../types.ts';
+import { Act } from '../types.ts';
+import { BOX_X, BOX_Z, DT, HX, HZ } from '../constants.ts';
+import { ctx, info, sprintSpeed } from './ctx.ts';
+import { angDiff, clamp, len } from './math.ts';
+
+/** Where each player wants to go this tick. */
+export interface Intent {
+  x: number; // unit direction
+  z: number;
+  v: number; // wanted speed
+  /** Facing angle, or NaN to face the way of travel. */
+  face: number;
+}
+
+export const intents: Intent[] = Array.from({ length: 22 }, () => ({ x: 0, z: 0, v: 0, face: NaN }));
+
+export function halt(p: PlayerState, face = NaN): void {
+  const i = intents[p.id];
+  i.x = 0;
+  i.z = 0;
+  i.v = 0;
+  i.face = face;
+}
+
+export function run(p: PlayerState, x: number, z: number, v: number, face = NaN): void {
+  const l = len(x, z);
+  const i = intents[p.id];
+  i.x = l > 1e-6 ? x / l : 0;
+  i.z = l > 1e-6 ? z / l : 0;
+  i.v = l > 1e-6 ? v : 0;
+  i.face = face;
+}
+
+/** Head for a point and slow down on arrival. */
+export function goTo(p: PlayerState, tx: number, tz: number, v: number, face = NaN): void {
+  const dx = tx - p.x;
+  const dz = tz - p.z;
+  const d = len(dx, dz);
+  if (d < 0.12) halt(p, face);
+  else run(p, dx, dz, Math.min(v, d * 3.2), face);
+}
+
+const diveSpeed = (p: PlayerState): number => 4.6 + (info(p).ratings.keeping - 60) * 0.055;
+
+export function movePlayer(p: PlayerState, i: Intent): void {
+  let wx = i.x * i.v;
+  let wz = i.z * i.v;
+  let accel = i.v > 6.3 ? 12 : 17;
+  let turn = 11;
+  const ax = Math.cos(p.actDir);
+  const az = Math.sin(p.actDir);
+  const busy = p.act !== Act.Move && p.actT < p.actDur;
+  let face = i.face;
+
+  if (busy) {
+    switch (p.act) {
+      case Act.Kick:
+      case Act.Header:
+        accel = 8;
+        face = p.actDir;
+        break;
+      case Act.StandTackle: {
+        const v = p.actT < 0.2 ? 6.6 : 1.5;
+        wx = ax * v;
+        wz = az * v;
+        accel = 45;
+        face = p.actDir;
+        break;
+      }
+      case Act.Slide: {
+        const v = Math.max(0, 9 * (1 - p.actT / 0.7));
+        wx = ax * v;
+        wz = az * v;
+        accel = 60;
+        face = p.actDir;
+        break;
+      }
+      case Act.SkillSpin:
+      case Act.SkillStep:
+        wx = ax * 5.9;
+        wz = az * 5.9;
+        accel = 42;
+        face = p.actDir;
+        turn = 16;
+        break;
+      case Act.SkillBurst: {
+        const v = sprintSpeed(p) * 1.1;
+        wx = ax * v;
+        wz = az * v;
+        accel = 34;
+        face = p.actDir;
+        break;
+      }
+      case Act.SkillDrag:
+        wx = ax * 3.8;
+        wz = az * 3.8;
+        accel = 34;
+        face = p.heading;
+        break;
+      case Act.GkDive: {
+        const v = p.actT < 0.45 ? diveSpeed(p) : p.actT < 0.6 ? 1.5 : 0;
+        wx = ax * v;
+        wz = az * v;
+        accel = 70;
+        face = p.heading;
+        break;
+      }
+      case Act.GkHold:
+        wx *= 0.55;
+        wz *= 0.55;
+        break;
+      case Act.Stumble:
+      case Act.Down:
+      case Act.ThrowHold:
+      case Act.ThrowRelease:
+      case Act.GkThrow:
+        wx = 0;
+        wz = 0;
+        accel = p.act === Act.Stumble ? 9 : 14;
+        face = p.act === Act.Stumble ? NaN : p.actDir;
+        break;
+      default:
+        break;
+    }
+  }
+
+  let dx = wx - p.vx;
+  let dz = wz - p.vz;
+  const dl = len(dx, dz);
+  // Braking and turning are quicker than speeding up.
+  if (!busy && wx * p.vx + wz * p.vz < 0) accel *= 1.35;
+  const step = accel * DT;
+  if (dl > step) {
+    dx *= step / dl;
+    dz *= step / dl;
+  }
+  p.vx += dx;
+  p.vz += dz;
+  p.x += p.vx * DT;
+  p.z += p.vz * DT;
+
+  const speed = len(p.vx, p.vz);
+  if (Number.isNaN(face) && speed > 0.5) face = Math.atan2(p.vz, p.vx);
+  if (!Number.isNaN(face)) {
+    const d = angDiff(face, p.heading);
+    const max = turn * DT;
+    p.heading += clamp(d, -max, max);
+    if (p.heading > Math.PI) p.heading -= Math.PI * 2;
+    else if (p.heading < -Math.PI) p.heading += Math.PI * 2;
+  }
+
+  if (p.act === Act.GkHold) {
+    const g = -HX * ctx.s.attack[p.side];
+    const s = Math.sign(g);
+    // Off the goal line at once, but a catch at the edge of the box is walked back in.
+    const u = Math.min(p.x * s, HX - 0.8);
+    p.x = s * Math.max(u, Math.min(HX - BOX_X + 0.6, u + 6 * DT));
+    const w = Math.abs(p.z);
+    p.z = Math.sign(p.z) * Math.min(w, Math.max(BOX_Z - 0.6, w - 6 * DT));
+  }
+  p.x = clamp(p.x, -HX - 3.5, HX + 3.5);
+  p.z = clamp(p.z, -HZ - 3.5, HZ + 3.5);
+
+  const effort = speed > 6.3 ? 0.42 * (1.25 - info(p).ratings.physical / 200) : -0.09;
+  p.stamina = clamp(p.stamina - effort * DT * 1.6, 0, 100);
+}
+
+/** Keep bodies from overlapping. Stronger players give way less. */
+export function separate(): void {
+  const ps = ctx.s.players;
+  for (let a = 0; a < 21; a++) {
+    const p = ps[a];
+    if (p.off) continue;
+    for (let b = a + 1; b < 22; b++) {
+      const q = ps[b];
+      if (q.off) continue;
+      const dx = q.x - p.x;
+      const dz = q.z - p.z;
+      const d2 = dx * dx + dz * dz;
+      if (d2 >= 0.5 || d2 < 1e-9) continue; // 0.707 m squared
+      const low = p.act === Act.Down || p.act === Act.Slide || q.act === Act.Down || q.act === Act.Slide;
+      if (low) continue;
+      const d = Math.sqrt(d2);
+      const push = (0.707 - d) * 0.5;
+      const wp = info(p).ratings.physical;
+      const wq = info(q).ratings.physical;
+      const share = wq / (wp + wq);
+      p.x -= (dx / d) * push * share;
+      p.z -= (dz / d) * push * share;
+      q.x += (dx / d) * push * (1 - share);
+      q.z += (dz / d) * push * (1 - share);
+    }
+  }
+}

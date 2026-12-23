@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Lantern League: render harness</title>
+    <style>
+      html, body { margin: 0; height: 100%; background: #0b2027; overflow: hidden; font: 13px/1.3 system-ui, sans-serif; }
+      canvas { display: block; width: 100vw; height: 100vh; }
+      #labels { position: fixed; inset: 0; pointer-events: none; }
+      #labels span {
+        position: absolute; transform: translate(-50%, 0); padding: 1px 6px; border-radius: 3px;
+        background: #0b2027cc; color: #ffe9c2; white-space: nowrap;
+      }
+      #info { position: fixed; left: 8px; bottom: 8px; color: #ffe9c2; background: #0b2027cc; padding: 4px 8px; }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <div id="labels"></div>
+    <div id="info"></div>
+    <script type="module" src="./render.ts"></script>
+  </body>
+</html>

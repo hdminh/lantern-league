@@ -1,0 +1,33 @@
+{
+  "name": "lantern-league",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Lantern League: an original 11v11 browser football game with vs-AI and online 1v1 modes.",
+  "engines": {
+    "node": ">=23.6"
+  },
+  "scripts": {
+    "build": "vite build",
+    "start": "node server/index.ts",
+    "play": "vite build && node server/index.ts",
+    "dev": "vite",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "sim": "node test/batch.ts"
+  },
+  "dependencies": {
+    "@fontsource/be-vietnam-pro": "^5.3.1",
+    "@fontsource/phudu": "^5.3.1",
+    "three": "^0.188.0",
+    "ws": "^8.23.4"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "@types/three": "^0.188.0",
+    "@types/ws": "^8.18.2",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.5",
+    "vitest": "^4.1.12"
+  }
+}
