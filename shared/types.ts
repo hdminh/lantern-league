@@ -76,8 +76,20 @@ export const Act = {
   ThrowRelease: 15,
   Celebrate: 16,
   Dejected: 17,
+  Trap: 18, // first touch, does not stop the player; ball height in actPow: 0 ground, 0.5 chest, 1 head
+  SkillOver: 19, // stepovers around a slow ball
+  SkillRoll: 20, // sideways from one foot to the other
+  SkillElastico: 21, // out with the outside of the foot, back in with the inside
+  SkillFlick: 22, // over the defender with the heel
+  SkillCruyff: 23, // turn back behind the standing leg
+  SkillFake: 24, // shot that is pulled out of
+  GkSave: 25, // save without leaving the ground; side in actDir, height in actPow
 } as const;
 export type ActCode = (typeof Act)[keyof typeof Act];
+
+/** The player is in the middle of a skill move, and the ball follows his foot. */
+export const isSkill = (act: ActCode): boolean =>
+  (act >= Act.SkillSpin && act <= Act.SkillDrag) || (act >= Act.SkillOver && act <= Act.SkillFake);
 
 export type Role = 'GK' | 'DF' | 'MF' | 'FW';
 
@@ -170,6 +182,12 @@ export interface PlayerState {
   off: boolean;
   /** Set while shielding or jockeying, for animation. */
   stance: 0 | 1 | 2; // 0 none, 1 shield, 2 jockey
+  /** Seconds since this player last touched the ball. */
+  touchT: number;
+  /** Seconds after that touch in which the player means to touch the ball again. */
+  touchDur: number;
+  /** Foot of the last touch: 1 right, -1 left. */
+  foot: 1 | -1;
 }
 
 export type KickKind =
@@ -194,9 +212,14 @@ export interface BallState {
   vx: number;
   vy: number;
   vz: number;
-  /** Sideways curl, positive turns left relative to travel. */
-  spin: number;
-  /** Player id in control, or -1. */
+  /** Spin in radians per second around each axis. */
+  wx: number;
+  wy: number;
+  wz: number;
+  /**
+   * Player in charge of the ball, or -1. Between two touches the ball rolls freely, also when it has an owner.
+   * Only a keeper's hands and the foot during a skill move hold it.
+   */
   owner: number;
   lastTouch: number;
   /** Player the current pass is meant for, or -1. */
@@ -211,6 +234,8 @@ export interface BallState {
   offside: number;
   /** Last player who shot, kept through deflections so goals are credited correctly. -1 when none. */
   shooter: number;
+  /** Counts every touch. Random errors depend on it instead of the tick, so a touch one tick later turns out the same. */
+  touches: number;
 }
 
 export interface PendingKick {
@@ -320,7 +345,8 @@ export type EventType =
   | 'penalty'
   | 'kickoff'
   | 'halftime'
-  | 'fulltime';
+  | 'fulltime'
+  | 'touch';
 
 export interface MatchEvent {
   /** Unique and increasing within a match: tick * 32 + index. */
@@ -337,7 +363,7 @@ export interface MatchEvent {
 /* Network protocol. JSON text frames over a WebSocket at path /ws.     */
 /* ------------------------------------------------------------------ */
 
-export const PROTOCOL = 1;
+export const PROTOCOL = 2;
 
 export interface LobbyPlayer {
   name: string;

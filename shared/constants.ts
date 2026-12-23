@@ -18,14 +18,24 @@ export const PEN_X = 11;
 export const CIRCLE_R = 9.15;
 
 export const BALL_R = 0.11;
-export const GRAVITY = 10.5;
-/** Linear drag per second in the air. */
-export const AIR_DRAG = 0.12;
-/** Rolling: constant deceleration plus linear drag. */
-export const ROLL_DECEL = 1.3;
-export const ROLL_DRAG = 0.3;
-export const BOUNCE = 0.56;
-export const BOUNCE_GRIP = 0.78;
+export const GRAVITY = 9.81;
+/** Air drag: deceleration is k * v * v. A real ball slips through the air more easily once it is fast. */
+export const DRAG_FAST = 0.0135;
+export const DRAG_SLOW = 0.022;
+export const DRAG_FROM = 9;
+export const DRAG_TO = 16;
+/** Magnus force: acceleration is MAGNUS * (spin x velocity). */
+export const MAGNUS = 0.0046;
+/** Share of the spin that is lost per second in the air. */
+export const SPIN_LOSS = 0.18;
+/** Rolling on grass: constant deceleration, plus drag that grows with v * v. */
+export const ROLL_A = 1.15;
+export const ROLL_K = 0.017;
+/** Friction of a sliding ball and in a bounce, as a coefficient. */
+export const SLIDE = 0.36;
+export const GRIP = 0.42;
+/** Speed that a ball keeps when it bounces off post or bar. */
+export const FRAME_BOUNCE = 0.62;
 
 /** The ball leaves the foot this long after a kick action begins. */
 export const KICK_WINDUP = 0.1;

@@ -42,6 +42,7 @@ export function createEventSounds(m: Mixer): Handler {
   const handlers: Record<EventType, Handler> = {
     whistle: () => blow('short'),
     kick: (ev) => kick(m, ev.power),
+    touch: (ev) => kick(m, ev.power * 0.25),
     bounce: (ev) => bounce(m, ev.power),
     post: (ev) => {
       post(m, ev.power);

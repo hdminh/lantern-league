@@ -101,8 +101,10 @@ describe('fouls and cards', () => {
     for (let seed = 0; seed < 240; seed++) {
       const r = new Rig({ seed }).give(9, seed % 2 ? 42 : 10, 0);
       r.s.sides[1].active = 13;
-      r.put(13, r.s.players[9].x - 1.7, 0);
-      r.run(40, 0, Key.Long | Key.Right);
+      // From behind and from the front. Nobody wins the ball cleanly through the man.
+      const front = seed % 4 > 1;
+      r.put(13, r.s.players[9].x + (front ? 2 : -1.7), 0);
+      r.run(40, 0, Key.Long | (front ? Key.Left : Key.Right));
       const { phase, spotX } = r.s;
       if (phase === 'penalty') expect(spotX).toBeCloseTo(HX - 11);
       if (phase === 'freekick' || phase === 'penalty') seen.add(phase);

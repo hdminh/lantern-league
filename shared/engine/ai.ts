@@ -1,17 +1,20 @@
 import type { PlayerState, Side } from '../types.ts';
 import { Act, Key } from '../types.ts';
-import { BOX_X, BOX_Z, DT, GOAL_H, GOAL_HALF, HX, HZ, PEN_X } from '../constants.ts';
-import { path, PATH_DT, PATH_N } from './ball.ts';
+import { BALL_R, BOX_Z, DT, GOAL_HALF, HX, HZ } from '../constants.ts';
+import type { Meeting } from './ctx.ts';
 import {
   ctx, free, hasBall, info, jogSpeed, meet, nearestOpponent, ownerSide, passInFlight, prog, setAct, skill, sprintSpeed,
 } from './ctx.ts';
+import { clearBall, goalDistance, loft, shoot, shotValue } from './kicks.ts';
+import type { Through } from './passing.ts';
 import {
-  clearBall, crossBall, crossing, flightTime, goalDistance, laneClear, loft, longTo, passTo, shoot, shotValue, startOneTwo,
-  throughTo, throwTo,
-} from './kicks.ts';
+  crossBall, crossing, flightTime, laneClear, longMargin, longTo, passMargin, passTo, planThrough, playThrough, startOneTwo, throwTo,
+} from './passing.ts';
 import { angDiff, clamp, dist, gauss, len, lerp, rnd } from './math.ts';
 import { goTo, halt, run } from './movement.ts';
-import { inOwnBox, onTargetAt } from './possession.ts';
+import { keeperAi, keeperOf } from './keeper.ts';
+import { atFeet } from './dribble.ts';
+import { fakeShot, startSkill } from './skills.ts';
 import { readyT, takerReady, walkToLine } from './rules.ts';
 import { openSpot, restartSpot } from './shape.ts';
 import { bestDefender, defendTime } from './switching.ts';
@@ -19,7 +22,7 @@ import { bestDefender, defendTime } from './switching.ts';
 const roll = (id: number, salt: number, every = 1): number =>
   rnd(ctx.cfg.seed, Math.floor(ctx.s.tick / every), id, salt);
 
-/** Ticks between decisions, for easy, normal and hard. */
+/** Ticks between decisions while the ball stays at his feet, for easy, normal and hard. */
 const THINK = [40, 19, 12];
 const NOISE = [0.42, 0.16, 0.07];
 
@@ -34,8 +37,10 @@ export function carrierAi(p: PlayerState): void {
   const lvl = skill(p.side);
   const fwd = s.attack[p.side];
   const near = nearestOpponent(p);
-  dribble(p, near.d);
-  if (!free(p) || (s.tick + p.id * 5) % THINK[lvl] !== 0) return;
+  carryOn(p, near.d);
+  // He makes up his mind with the ball at his feet: right after a touch, and again while he stands on it.
+  if (!free(p) || !atFeet(p) || Math.round(p.touchT / DT) % THINK[lvl] !== 2) return;
+  if (lvl === 0 && roll(p.id, 59) < 0.45) return;
 
   const noise = (salt: number): number => (roll(p.id, salt) - 0.5) * 2 * NOISE[lvl];
   const u = prog(p.side, p.x);
@@ -45,14 +50,14 @@ export function carrierAi(p: PlayerState): void {
   // Settle the ball first unless an opponent is on top of it.
   if (p.coolT > 0 && tight < 0.65 && u < HX - 18) return;
   const xg = shotValue(p);
-  const eager = xg * [2.4, 3.2, 3.6][lvl] + noise(60) * 0.7 + (u > HX - 12 ? 0.18 : 0) + tight * 0.1;
+  const eager = xg * [2.8, 4.1, 4.6][lvl] + noise(60) * 0.7 + (u > HX - 12 ? 0.18 : 0) + tight * (goalDistance(p) < 24 ? 0.22 : 0.1);
   if (xg > 0.05 && eager > 0.5) {
     aiShot(p, near.d);
     return;
   }
 
   // Cross
-  if (crossing(p) && u > HX - 17 && roll(p.id, 61) < 0.4 + tight * 0.4) {
+  if (crossing(p) && u > HX - 17 && roll(p.id, 61) < (0.4 + tight * 0.4) * [0.08, 0.45, 0.9, 1][Math.min(3, inBox(p.side))]) {
     crossBall(p, roll(p.id, 62));
     return;
   }
@@ -60,7 +65,7 @@ export function carrierAi(p: PlayerState): void {
   // Pass options
   let best: PlayerState | null = null;
   let value = -9;
-  let through = false;
+  let long = false;
   const from = p.side === 0 ? 0 : 11;
   for (let i = from; i < from + 11; i++) {
     const m = s.players[i];
@@ -69,37 +74,41 @@ export function carrierAi(p: PlayerState): void {
     if (d < 4 || d > 46) continue;
     const mu = prog(p.side, m.x);
     if (mu > ctx.line[p.side] + (roll(p.id, 105) < 0.25 ? 1.8 : 0.1)) continue;
-    const lane = laneClear(p, m.x, m.z);
     const space = Math.min(nearestOpponent(m).d, 8);
-    let v = clamp((mu - u) * 0.03, -0.6, 0.75) + space * 0.075 + Math.min(lane, 3) * 0.22 - Math.abs(d - 15) * 0.012 + noise(63 + (i % 11));
-    if (lane < 0.9 + d * 0.035) v -= 0.75;
+    const low = d < 32 ? passMargin(p, m, clamp(d / 34, 0.15, 0.8)) : -2;
+    const high = d > 18 ? longMargin(p, m) - 0.35 : -2;
+    const spare = Math.max(low, high);
+    let v = clamp((mu - u) * 0.036, -0.6, 0.9) + space * 0.075 + clamp(spare, -0.8, 0.6) * 1.15 - Math.abs(d - 15) * 0.012 + noise(63 + (i % 11));
+    if (spare < 0.08) v -= [0.15, 0.4, 0.55][lvl];
     if (m.slot === 0) v -= 0.55 + (u > 0 ? 1 : 0);
     if (v > value) {
       value = v;
       best = m;
-      through = false;
+      long = high > low;
     }
-    // Ball behind the defence for a runner near the offside line.
-    const room = HX - mu;
-    if (lvl > 0 && info(m).role !== 'DF' && ctx.line[p.side] - mu < 5 && room > 15 && d < 30) {
-      const ahead = laneClear(p, m.x + fwd * 9, m.z);
-      const t = 0.42 + Math.min(ahead, 3) * 0.26 + noise(80 + (i % 11)) - tight * 0.2;
-      if (ahead > 1.6 && t > value) {
-        value = t;
-        best = m;
-        through = true;
-      }
+  }
+  // Ball into the space behind the defence.
+  let plan: Through | null = null;
+  if (lvl > 0 && u > -25) {
+    const lofted = roll(p.id, 79) < 0.35;
+    plan = planThrough(p, { dir: NaN, power: -1, lofted });
+    if (plan) {
+      const v = plan.score * 0.62 + 0.5 + noise(80) - tight * 0.2;
+      if (plan.margin > 0.15 && prog(p.side, plan.x) > ctx.line[p.side] && v > value) value = v;
+      else plan = null;
     }
   }
   const spaceAhead = openAhead(p, fwd);
-  const keep = 1.02 + spaceAhead * 0.055 - tight * 0.72 + noise(74) + (u > HX - 26 ? 0.1 : 0);
-  if (best && value > keep) {
-    const d = dist(p.x, p.z, best.x, best.z);
-    if (through) throughTo(p, best, clamp(d / 34, 0.2, 0.75), laneClear(p, best.x + fwd * 9, best.z) < 1.9 && d > 14);
-    else if (d > 27 || laneClear(p, best.x, best.z) < 1.2) longTo(p, best);
-    else {
-      passTo(p, best, clamp(d / 34, 0.15, 0.8));
-      if (lvl > 0 && u > -5 && d < 18 && roll(p.id, 75) < 0.3) startOneTwo(p);
+  const keep = 0.94 + spaceAhead * 0.055 - tight * 0.72 + noise(74) + (u > HX - 26 ? 0.1 : 0);
+  if ((best || plan) && value > keep) {
+    if (plan) playThrough(p, plan);
+    else if (best) {
+      const d = dist(p.x, p.z, best.x, best.z);
+      if (long) longTo(p, best);
+      else {
+        passTo(p, best, clamp(d / 34, 0.15, 0.8));
+        if (lvl > 0 && u > -5 && d < 18 && roll(p.id, 75) < 0.3) startOneTwo(p);
+      }
     }
     return;
   }
@@ -112,8 +121,33 @@ export function carrierAi(p: PlayerState): void {
   if (near.o && near.d < 2.1 && p.coolT <= 0 && u > -10 && roll(p.id, 77) < 0.1 + lvl * 0.13) {
     const toOpp = Math.atan2(near.o.z - p.z, near.o.x - p.x);
     const side = roll(p.id, 78) < 0.5 ? 1 : -1;
-    startSkill(p, toOpp + side * 1.25);
+    takeOn(p, toOpp, side);
   }
+}
+
+/** Team-mates who wait in the box or are about to run into it. */
+function inBox(side: Side): number {
+  const from = side === 0 ? 1 : 12;
+  let n = 0;
+  for (let i = from; i < from + 10; i++) {
+    const m = ctx.s.players[i];
+    if (!m.off && i !== ctx.s.ball.owner && prog(side, m.x) > HX - 21 && Math.abs(m.z) < BOX_Z) n++;
+  }
+  return n;
+}
+
+/** Pick a move against the man in front. Better dribblers know more of them. */
+function takeOn(p: PlayerState, toOpp: number, side: number): void {
+  const r = info(p).ratings.dribbling;
+  const pick = roll(p.id, 83);
+  const fancy = clamp((r - 68) / 40, 0, 0.6);
+  const past = toOpp + side * 0.9;
+  if (pick < fancy * 0.35) startSkill(p, past, Key.ModZ);
+  else if (pick < fancy * 0.45) startSkill(p, toOpp, Key.ModQ);
+  else if (goalDistance(p) < 24 && pick < 0.35) fakeShot(p, past);
+  else if (pick < 0.55) startSkill(p, p.heading + side * 0.95);
+  else if (pick < 0.75) startSkill(p, p.heading);
+  else startSkill(p, toOpp + side * 1.4);
 }
 
 /** Distance to the first opponent in a cone ahead, capped at 12 m. */
@@ -130,7 +164,8 @@ function openAhead(p: PlayerState, fwd: number): number {
   return best;
 }
 
-function dribble(p: PlayerState, near: number): void {
+/** Where the carrier runs with the ball. */
+export function carryOn(p: PlayerState, near: number): void {
   const { s } = ctx;
   const fwd = s.attack[p.side];
   const gx = HX * fwd;
@@ -168,29 +203,14 @@ function aiShot(p: PlayerState, near: number): void {
   const k = keeperOf(p.side === 0 ? 1 : 0);
   // Aim away from the keeper. Easy sides aim closer to the middle.
   const open = k.z > 0.15 ? -1 : k.z < -0.15 ? 1 : roll(p.id, 90) < 0.5 ? -1 : 1;
-  const aim = open * GOAL_HALF * lerp(0.42, 0.84, lvl / 2) + (roll(p.id, 91) - 0.5) * (2 - lvl) * 1.2;
+  const aim = open * GOAL_HALF * [0.5, 0.76, 0.84][lvl] + (roll(p.id, 91) - 0.5) * (2 - lvl) * 1.2;
   const out = Math.abs(k.x - HX * s.attack[p.side]);
   if (out > 5 && d > 9 && d < 24 && lvl > 0 && roll(p.id, 92) < 0.55) shoot(p, aim * 0.6, 1, 0.5, 'chip');
   else if (d > 13 && d < 24 && near > 1.6 && roll(p.id, 93) < 0.4) shoot(p, open * GOAL_HALF * 0.9, 1.1 + roll(p.id, 94) * 0.8, 0.45, 'finesse');
   else shoot(p, aim, 0.25 + roll(p.id, 95) * 1.7, clamp(0.35 + d / 45, 0.3, 0.82), 'shot');
 }
 
-export function startSkill(p: PlayerState, dir: number): void {
-  const { s, cfg } = ctx;
-  const r = info(p).ratings;
-  const rel = Math.abs(angDiff(dir, p.heading));
-  const v = len(p.vx, p.vz);
-  if (rel < 0.65) setAct(p, Act.SkillBurst, 0.42, dir);
-  else if (rel > 2.3) setAct(p, Act.SkillDrag, 0.42, dir);
-  else setAct(p, v > 3.4 ? Act.SkillSpin : Act.SkillStep, v > 3.4 ? 0.46 : 0.36, dir);
-  p.coolT = 1.15 - (r.dribbling - 60) * 0.008;
-  // A clumsy dribbler sometimes loses the ball during the move.
-  if (rnd(cfg.seed, s.tick, p.id, 96) < 0.16 - (r.dribbling - 55) * 0.0035) p.stamina = Math.max(0, p.stamina - 2);
-}
-
 /* ---------------- everyone without the ball ---------------- */
-
-export const keeperOf = (side: Side): PlayerState => ctx.s.players[side === 0 ? 0 : 11];
 
 /** Opponents already picked up this tick, one bit per id. Reset per side. */
 let marked = 0;
@@ -275,15 +295,64 @@ export function teamAi(side: Side, skip: number, helpers: { second: boolean; rus
   }
 }
 
-function receive(p: PlayerState): void {
-  const m = meet(p);
+/** A ball above this height is headed. */
+const DROP = 1.25;
+
+/** No opponent gets near this meeting point in time to contest the ball. */
+function alone(p: PlayerState, m: Meeting): boolean {
+  const from = p.side === 0 ? 11 : 0;
+  for (let i = from; i < from + 11; i++) {
+    const o = ctx.s.players[i];
+    if (!o.off && dist(o.x + o.vx * m.t * 0.6, o.z + o.vz * m.t * 0.6, m.x, m.z) < 2.6 + Math.min(m.t, 1) * 1.6) return false;
+  }
+  return true;
+}
+
+/**
+ * Where the receiver meets the pass. A runner goes on to the spot a through ball was played to. The earliest meeting
+ * point would call him back towards the passer.
+ */
+export function receivePoint(p: PlayerState): Meeting {
   const b = ctx.s.ball;
-  if (p.runT > 0 && b.kickT < 0.35 && (b.kind === 'through' || b.kind === 'loftThrough')) {
-    goTo(p, p.runX, p.runZ, sprintSpeed(p));
+  let m = meet(p);
+  // A free man lets a high ball drop to his chest or his feet instead of jumping for it.
+  if (m.y > DROP && alone(p, m)) m = meet(p, DROP);
+  if (p.runT <= 0 || (b.kind !== 'through' && b.kind !== 'loftThrough')) return m;
+  const ahead = (p.runX - b.x) * b.vx + (p.runZ - b.z) * b.vz > 0;
+  const back = prog(p.side, p.runX) - prog(p.side, m.x);
+  if (!ahead || back < 1.5) return m;
+  return { t: Math.max(m.t, 0.3), x: p.runX, z: p.runZ, y: BALL_R };
+}
+
+function receive(p: PlayerState): void {
+  const m = receivePoint(p);
+  const b = ctx.s.ball;
+  const d = dist(p.x, p.z, m.x, m.z);
+  if (d > 2 && p.runT > 0 && m.x === p.runX) {
+    run(p, m.x - p.x, m.z - p.z, sprintSpeed(p));
     return;
   }
-  const d = dist(p.x, p.z, m.x, m.z);
   goTo(p, m.x, m.z, sprintSpeed(p), d < 1.5 ? Math.atan2(b.z - p.z, b.x - p.x) : NaN);
+}
+
+/** Depth from the goal line and distance from its middle, counted towards the far side, for the runs into the box. */
+const BOX_RUNS: readonly [number, number][] = [[5.5, -2.6], [7.5, 4.4], [10.5, 0.6], [16.5, -3.5]];
+
+/** With the ball out wide the forwards and midfielders fill the box: near post, far post, penalty spot and the edge. */
+function boxRun(p: PlayerState): { u: number; z: number } | null {
+  const { s } = ctx;
+  const b = s.ball;
+  if (prog(p.side, b.x) < HX - 33 || Math.abs(b.z) < 13 || info(p).role === 'DF') return null;
+  const carrier = b.owner >= 0 ? b.owner : b.target;
+  let r = 0;
+  const from = p.side === 0 ? 0 : 11;
+  for (let i = from + 10; i > p.id; i--) {
+    const q = s.players[i];
+    if (!q.off && i !== carrier && info(q).role !== 'DF') r++;
+  }
+  if (r >= BOX_RUNS.length) return null;
+  const [depth, side] = BOX_RUNS[r];
+  return { u: HX - depth, z: -Math.sign(b.z) * side };
 }
 
 function support(p: PlayerState): void {
@@ -309,7 +378,9 @@ function support(p: PlayerState): void {
     u += role === 'DF' ? 17 : 13;
     z *= 0.82;
   }
-  if (role === 'FW' && prog(side, b.x) > HX - 24) z = lerp(z, Math.sign(z || 1) * 5, 0.6); // attack the box
+  const box = boxRun(p);
+  if (box) ({ u, z } = box);
+  else if (role === 'FW' && prog(side, b.x) > HX - 24) z = lerp(z, Math.sign(z || 1) * 5, 0.6);
   // Drift out of a marker's shadow, a little differently for each player.
   const n = nearestOpponent(p);
   if (n.o && n.d < 4.5) {
@@ -325,7 +396,7 @@ function support(p: PlayerState): void {
   const tz = clamp(z, -HZ + 1.2, HZ - 1.2);
   const d = dist(p.x, p.z, tx, tz);
   const offside = prog(side, p.x) > line;
-  goTo(p, tx, tz, running || d > 11 || offside ? sprintSpeed(p) * 0.97 : jogSpeed(p), d < 2 ? Math.atan2(b.z - p.z, b.x - p.x) : NaN);
+  goTo(p, tx, tz, running || box || d > 11 || offside ? sprintSpeed(p) * 0.97 : jogSpeed(p), d < 2 ? Math.atan2(b.z - p.z, b.x - p.x) : NaN);
 }
 
 function guard(p: PlayerState): void {
@@ -422,108 +493,6 @@ export function contain(p: PlayerState, c: PlayerState, gap: number): void {
 }
 
 /* ---------------- keepers ---------------- */
-
-function keeperAi(p: PlayerState, rush: boolean): void {
-  const { s } = ctx;
-  const b = s.ball;
-  const dir = s.attack[p.side];
-  const own = -HX * dir;
-  const lvl = skill(p.side);
-  const r = info(p).ratings;
-  p.stance = 0;
-  if (b.owner === p.id) {
-    carrierAi(p);
-    return;
-  }
-  const faceBall = Math.atan2(b.z - p.z, b.x - p.x);
-  if (!free(p)) {
-    halt(p);
-    return;
-  }
-  // Told to stay in the middle at a penalty, see penaltyDive.
-  if (p.coolT > 0 && b.shooter >= 0 && s.phaseT < STAY_TIME) {
-    halt(p, faceBall);
-    return;
-  }
-
-  const stray = b.kind === 'clear' && b.vx * dir < -3; // a team-mate's clearance going the wrong way
-  const mineLast = b.lastTouch >= 0 && s.players[b.lastTouch].side === p.side;
-  if (b.owner < 0 && !passInFlight(p.side) && !(mineLast && b.kind !== 'touch' && !stray)) {
-    const speed = len(b.vx, b.vz);
-    if (speed > 8 && b.vx * dir < -3) {
-      // Shot coming: find where it crosses the keeper's plane.
-      const plane = p.x;
-      const t = (plane - b.x) / b.vx;
-      const tg = (own - b.x) / b.vx;
-      const i = Math.min(PATH_N - 1, Math.max(0, tg / PATH_DT));
-      const i0 = Math.floor(i);
-      const i1 = Math.min(PATH_N - 1, i0 + 1);
-      const gz = lerp(path.z[i0], path.z[i1], i - i0);
-      const gy = lerp(path.y[i0], path.y[i1], i - i0);
-      if (tg < 2.2 && onTargetAt(gy - 0.4, gz * 0.94)) {
-        const j = Math.min(PATH_N - 1, Math.max(0, t / PATH_DT));
-        const j0 = Math.floor(j);
-        const j1 = Math.min(PATH_N - 1, j0 + 1);
-        const cz = lerp(path.z[j0], path.z[j1], j - j0);
-        const cy = lerp(path.y[j0], path.y[j1], j - j0);
-        const react = 0.27 - (r.keeping - 60) * 0.004 + [0.1, 0.02, 0][lvl];
-        if (b.kickT < react) {
-          halt(p, faceBall);
-          return;
-        }
-        const need = cz - p.z;
-        const left = Math.max(t, 0.02);
-        if (Math.abs(need) > 0.85 && left < 0.24 + Math.abs(need) * 0.12) {
-          setAct(p, Act.GkDive, 1.15, need > 0 ? Math.PI / 2 : -Math.PI / 2, clamp(cy / GOAL_H, 0, 1));
-          return;
-        }
-        goTo(p, p.x, cz, 5.2, faceBall);
-        return;
-      }
-    }
-    // Claim a loose ball in or near the box when first to it.
-    const m = meet(p, 2.6);
-    if (inOwnBox(p, m.x, m.z) || rush) {
-      const rival = bestRival(p.side);
-      if (rush || m.t < rival - 0.12) {
-        goTo(p, m.x, m.z, sprintSpeed(p), faceBall);
-        return;
-      }
-    }
-  }
-
-  const c = b.owner >= 0 ? s.players[b.owner] : null;
-  if (c && c.side !== p.side) {
-    const d = dist(c.x, c.z, own, 0);
-    const cover = dist(p.x, p.z, c.x, c.z);
-    const alone = d < 21 && prog(c.side, c.x) > ctx.line[c.side] - 1.2;
-    if (rush || (alone && d < 17 && cover < 13)) {
-      goTo(p, b.x + c.vx * 0.15, b.z + c.vz * 0.15, sprintSpeed(p), faceBall);
-      // Smother the ball at the attacker's feet.
-      if (dist(p.x, p.z, b.x, b.z) < 1.5 && p.coolT <= 0 && inOwnBox(p, b.x, b.z)) startTackle(p, faceBall, false);
-      return;
-    }
-  }
-
-  // Set position on the line between ball and goal.
-  const gx = b.x - own;
-  const l = len(gx, b.z) || 1;
-  const out = clamp(l * 0.1, 0.9, prog(p.side, b.x) > 0 ? 12 : 4.2);
-  const tx = own + (gx / l) * out;
-  const tz = clamp((b.z / l) * out, -3.1, 3.1);
-  const d = dist(p.x, p.z, tx, tz);
-  goTo(p, tx, tz, d > 6 ? sprintSpeed(p) : 4.8, faceBall);
-}
-
-function bestRival(side: Side): number {
-  const from = side === 0 ? 11 : 0;
-  let t = 9;
-  for (let i = from + 1; i < from + 11; i++) {
-    const o = ctx.s.players[i];
-    if (!o.off) t = Math.min(t, meet(o).t);
-  }
-  return t;
-}
 
 /**
  * The time limit plays the ball for a human. Keys that are still held were meant for that kick,
@@ -675,25 +644,3 @@ function shortest(p: PlayerState): void {
   if (best) passTo(p, best, clamp(dist(p.x, p.z, best.x, best.z) / 34, 0.1, 0.8));
   else clearBall(p, s.attack[p.side] === 1 ? 0 : Math.PI);
 }
-
-/** How long a keeper without a chosen side stays put after a penalty is struck. */
-const STAY_TIME = 0.7;
-
-/** The keeper commits at the moment a penalty is struck. */
-export function penaltyDive(side: Side, choice: number): void {
-  const { s, cfg } = ctx;
-  const k = keeperOf(side);
-  const b = s.ball;
-  let z = choice;
-  if (cfg.control[side] === 'ai' || choice === 9) {
-    const t = PEN_X / Math.max(Math.abs(b.vx), 1);
-    const real = Math.sign(b.vz * t > 0.9 ? 1 : b.vz * t < -0.9 ? -1 : 0);
-    const read = [0.18, 0.3, 0.42][skill(side)];
-    const g = rnd(cfg.seed, s.tick, k.id, 140);
-    z = g < read ? real : Math.floor(rnd(cfg.seed, s.tick, k.id, 141) * 3) - 1;
-  }
-  else if (choice === 0) k.coolT = STAY_TIME;
-  if (z !== 0) setAct(k, Act.GkDive, 1.2, z > 0 ? Math.PI / 2 : -Math.PI / 2, 0.3);
-}
-
-export { defendTime, ownerSide, gauss, DT, BOX_X, BOX_Z };

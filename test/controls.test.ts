@@ -7,8 +7,8 @@ const { Up, Down, Left, Right, Sprint, Pass, Long, Through, Shoot, Shield, ModQ,
 
 describe('with the ball', () => {
   it('moves with the arrows and faster with E', () => {
-    const jog = new Rig().give(6, -10, 0).run(60, Right);
-    const fast = new Rig().give(6, -10, 0).run(60, Right | Sprint);
+    const jog = new Rig().give(6, -10, 0).run(90, Right);
+    const fast = new Rig().give(6, -10, 0).run(90, Right | Sprint);
     expect(jog.s.players[6].x).toBeGreaterThan(-7);
     expect(fast.s.players[6].x - jog.s.players[6].x).toBeGreaterThan(0.8);
     expect(new Rig().give(6, 0, 0).run(40, Up).s.players[6].z).toBeLessThan(-1);
@@ -82,7 +82,7 @@ describe('with the ball', () => {
     expect(shot.s.stats[0].shots).toBe(1);
     const curl = new Rig().give(9, 34, -6).tap(Shoot, 20, Right | Down | ModZ);
     expect(curl.s.ball.kind).toBe('finesse');
-    expect(Math.abs(curl.s.ball.spin)).toBeGreaterThan(0.1);
+    expect(Math.abs(curl.s.ball.wy)).toBeGreaterThan(0.1);
     const chip = new Rig().give(9, 34, 0).tap(Shoot, 12, Right | ModQ);
     expect(chip.s.ball.kind).toBe('chip');
     expect(chip.s.ball.vy).toBeGreaterThan(4);
@@ -102,10 +102,12 @@ describe('with the ball', () => {
   });
 
   it('Shift+arrow performs a skill in either press order', () => {
-    const a = new Rig().give(6, 0, 0).run(5, Right).run(2, Right | Skill);
+    const slow = new Rig().give(6, 0, 0).run(5, Right).run(2, Right | Skill);
+    expect(slow.s.players[6].act).toBe(Act.SkillOver);
+    const a = new Rig().give(6, 0, 0).run(60, Right | Sprint).run(2, Right | Skill);
     expect(a.s.players[6].act).toBe(Act.SkillBurst);
     const b = new Rig().give(6, 0, 0).run(3, Skill).run(2, Skill | Up);
-    expect([Act.SkillSpin, Act.SkillStep]).toContain(b.s.players[6].act);
+    expect(b.s.players[6].act).toBe(Act.SkillRoll);
     const c = new Rig().give(6, 0, 0).run(3, Skill).run(2, Skill | Left);
     expect(c.s.players[6].act).toBe(Act.SkillDrag);
   });
@@ -195,7 +197,7 @@ describe('possession changes', () => {
 
   it('a key pressed on the same tick as a turnover counts at once', () => {
     const r = new Rig().give(6, 0, 0).run(5);
-    Object.assign(r.s.ball, { owner: 17, lastTouch: 17 });
+    Object.assign(r.s.ball, { owner: 17, lastTouch: 17, x: 5.5, z: 0, vx: 0, vz: 0 });
     Object.assign(r.s.players[17], { x: 6, z: 0 });
     const before = r.s.players[6].x;
     r.run(30, Shoot);

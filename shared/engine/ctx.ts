@@ -62,7 +62,7 @@ export function jogSpeed(p: PlayerState, onBall = false): number {
   return (4.9 + ((r.pace - 40) / 59) * 0.9) * (onBall ? 0.95 : 1);
 }
 
-export const free = (p: PlayerState): boolean => !p.off && (p.act === Act.Move || p.actT >= p.actDur);
+export const free = (p: PlayerState): boolean => !p.off && (p.act === Act.Move || p.act === Act.Trap || p.actT >= p.actDur);
 
 export function setAct(p: PlayerState, act: PlayerState['act'], dur: number, dir = p.heading, pow = 0): void {
   p.act = act;
@@ -101,6 +101,21 @@ export function nearestOpponent(p: PlayerState): { d: number; o: PlayerState | n
   return { d, o: best };
 }
 
+/**
+ * Time a player needs to cover (dx, dz) and touch something at the end of it. Starting, and turning round first,
+ * cost time before he is at full speed.
+ */
+export function travel(p: PlayerState, dx: number, dz: number, reach = 0.6): number {
+  const d = len(dx, dz) - reach;
+  if (d <= 0) return 0;
+  const v = sprintSpeed(p) * 0.96;
+  const along = (p.vx * dx + p.vz * dz) / (d + reach);
+  return d / v + clamp((v - along) / 22, 0, 0.8) * Math.min(1, d / 2.5);
+}
+
+/** Seconds until the player can run again. */
+export const stuckFor = (p: PlayerState): number => (free(p) ? 0 : Math.max(0, p.actDur - p.actT));
+
 export interface Meeting {
   t: number;
   x: number;
@@ -113,23 +128,16 @@ export interface Meeting {
  * AI chasing, auto-switch, the S pick and the next-player marker all use it.
  */
 export function meet(p: PlayerState, reachY = 2.2): Meeting {
-  const v = sprintSpeed(p) * 0.95;
-  const stuck = free(p) ? 0 : Math.max(0, p.actDur - p.actT);
+  const stuck = stuckFor(p);
   const last = PATH_N - 1;
   for (let i = 0; i < PATH_N; i++) {
     if (path.y[i] > reachY) continue;
-    const dx = path.x[i] - p.x;
-    const dz = path.z[i] - p.z;
-    const d = len(dx, dz);
-    // Running the wrong way costs time before the player reaches full speed.
-    const along = d > 0.01 ? (p.vx * dx + p.vz * dz) / d : v;
-    const start = clamp((v - along) / 26, 0, 0.55);
-    const need = stuck + Math.max(0, d - 0.6) / v + (d > 1.2 ? start : 0);
+    const need = stuck + travel(p, path.x[i] - p.x, path.z[i] - p.z);
     if (need <= i * PATH_DT + 0.02) return { t: Math.max(need, i * PATH_DT), x: path.x[i], z: path.z[i], y: path.y[i] };
   }
   const x = clamp(path.x[last], -HX - 2, HX + 2);
   const z = clamp(path.z[last], -HZ - 2, HZ + 2);
-  return { t: Math.max(last * PATH_DT, stuck + dist(p.x, p.z, x, z) / v), x, z, y: path.y[last] };
+  return { t: Math.max(last * PATH_DT, stuck + travel(p, x - p.x, z - p.z, 0)), x, z, y: path.y[last] };
 }
 
 /** Recompute the offside line that limits each attacking side. */

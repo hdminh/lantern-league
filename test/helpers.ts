@@ -54,7 +54,7 @@ export class Rig {
     p.x = x;
     p.z = z;
     p.heading = p.side === 0 ? 0 : Math.PI;
-    Object.assign(s.ball, { x: x + Math.cos(p.heading) * 0.5, y: 0.11, z, vx: 0, vy: 0, vz: 0, spin: 0, owner: id, lastTouch: id, target: -1, kind: 'none', kickT: 9, noTouch: -1, noTouchT: 0, offside: 0, shooter: -1 });
+    Object.assign(s.ball, { x: x + Math.cos(p.heading) * 0.5, y: 0.11, z, vx: 0, vy: 0, vz: 0, wx: 0, wy: 0, wz: 0, owner: id, lastTouch: id, target: -1, kind: 'none', kickT: 9, noTouch: -1, noTouchT: 0, offside: 0, shooter: -1 });
     s.sides[p.side].active = id;
     s.sides[p.side].attacking = true;
     s.sides[p.side === 0 ? 1 : 0].attacking = false;

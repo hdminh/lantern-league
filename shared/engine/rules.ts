@@ -1,7 +1,7 @@
 import type { Phase, PlayerState, Side } from '../types.ts';
 import { Act, DIR_MASK, Key } from '../types.ts';
-import { BALL_R, BOX_X, BOX_Z, DT, GOAL_DEPTH, GOAL_H, GOAL_HALF, HX, HZ, PEN_X, POST_R, SIX_X } from '../constants.ts';
-import { buildPath } from './ball.ts';
+import { BALL_R, BOX_X, BOX_Z, DT, GOAL_DEPTH, GOAL_H, GOAL_HALF, HX, HZ, PEN_X, SIX_X } from '../constants.ts';
+import { buildPath, hitFrame } from './ball.ts';
 import { ctx, emit, info, other, prog, setAct, sprintSpeed, updateLines } from './ctx.ts';
 import { clamp, dist, len, rnd } from './math.ts';
 import { restartSpot } from './shape.ts';
@@ -105,7 +105,7 @@ function placeBall(): void {
   b.x = ctx.s.spotX;
   b.z = ctx.s.spotZ;
   b.y = BALL_R;
-  b.vx = b.vy = b.vz = b.spin = 0;
+  b.vx = b.vy = b.vz = b.wx = b.wy = b.wz = 0;
   b.kind = 'none';
   b.kickT = 9;
   b.noTouch = -1;
@@ -258,24 +258,21 @@ export function checkBounds(px: number, py: number, pz: number): void {
   const b = s.ball;
   const live = s.phase === 'play';
 
-  if (Math.abs(b.x) > HX && Math.abs(px) <= HX) {
-    const g = Math.sign(b.x);
-    const t = (g * HX - px) / (b.x - px);
-    const z = pz + (b.z - pz) * t;
-    const y = py + (b.y - py) * t;
-    const r = BALL_R + POST_R;
-    const post = Math.abs(Math.abs(z) - GOAL_HALF) < r && y < GOAL_H + r;
-    const bar = Math.abs(y - GOAL_H) < r && Math.abs(z) < GOAL_HALF + r;
-    if (b.owner < 0 && (post || bar)) {
-      b.x = g * (HX - 0.02);
-      b.vx = -b.vx * 0.55;
-      if (post) b.vz += Math.sign(Math.abs(z) - GOAL_HALF) * Math.sign(z) * 3.5;
-      else b.vy = y < GOAL_H ? -Math.abs(b.vy) * 0.4 - 1 : Math.abs(b.vy) * 0.5 + 1.5;
+  // In a keeper's hands the ball cannot hit the frame.
+  const loose = b.owner < 0 || s.players[b.owner].act !== Act.GkHold;
+  if (loose) {
+    const hit = hitFrame(b, px, py, pz);
+    if (hit > 0) {
       buildPath(b);
-      if (live) emit('post', s.attack[0] === g ? 0 : 1, b.lastTouch, clamp(Math.abs(b.vx) / 16, 0.2, 1));
-      return;
+      if (live && hit > 1.5) emit('post', s.attack[0] === Math.sign(b.x) ? 0 : 1, b.lastTouch, clamp(hit / 24, 0.2, 1));
     }
-    if (live && Math.abs(z) < GOAL_HALF && y < GOAL_H) {
+  }
+  // It is a goal once the whole ball is over the line.
+  const line = HX + BALL_R;
+  if (live && Math.abs(b.x) > line && Math.abs(px) <= line) {
+    const g = Math.sign(b.x);
+    const t = (g * line - px) / (b.x - px);
+    if (Math.abs(pz + (b.z - pz) * t) < GOAL_HALF && py + (b.y - py) * t < GOAL_H) {
       scoreGoal(g);
       return;
     }

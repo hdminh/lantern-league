@@ -1,12 +1,14 @@
 import type { PlayerState, Side } from '../types.ts';
-import { Act, ALL_KEYS, DIR_MASK, Key } from '../types.ts';
+import { Act, ALL_KEYS, DIR_MASK, isSkill, Key } from '../types.ts';
 import { CHARGE_TIME, DT, HX, HZ } from '../constants.ts';
-import { pressCarrier, startSkill, startTackle } from './ai.ts';
+import { pressCarrier, receivePoint, startTackle } from './ai.ts';
 import { ctx, free, hasBall, jogSpeed, meet, other, passInFlight, sprintSpeed } from './ctx.ts';
+import { atFeet } from './dribble.ts';
 import { bitsToDir, humanKick } from './kicks.ts';
 import { angDiff, dist, len } from './math.ts';
 import { goTo, halt, run } from './movement.ts';
 import { isRestart, takerReady, walkToLine } from './rules.ts';
+import { fakeShot, startSkill } from './skills.ts';
 import { switchNext, switchToward } from './switching.ts';
 
 const KICKS = [Key.Pass, Key.Long, Key.Through, Key.Shoot] as const;
@@ -83,6 +85,15 @@ export function humanTick(side: Side, input: number): HumanTick {
     }
     if (m.chargeKey !== 0) {
       m.chargeMods |= on & MODS;
+      if (m.chargeKey === Key.Shoot && (press & Key.Pass) !== 0 && atFeet(me) && free(me) && me.act !== Act.GkHold) {
+        // Pass during the wind-up: he pulls out of the shot.
+        m.chargeKey = 0;
+        m.charge = 0;
+        m.latch |= Key.Shoot | Key.Pass;
+        const d = bitsToDir(held);
+        fakeShot(me, d.any ? Math.atan2(d.z, d.x) : me.heading);
+        return out;
+      }
       if ((held & m.chargeKey) !== 0) m.charge = Math.min(1, m.charge + DT / CHARGE_TIME);
       if ((up & m.chargeKey) !== 0) release(side, me, held & DIR_MASK);
     }
@@ -127,7 +138,7 @@ function release(side: Side, me: PlayerState, bits: number): void {
   // once released, or when the ball arrives.
   m.latch |= bits;
   m.buffer.key = 0;
-  if (s.ball.owner === me.id && (free(me) || me.act === Act.GkHold || (me.act >= Act.SkillSpin && me.act <= Act.SkillDrag))) {
+  if (atFeet(me) && (free(me) || me.act === Act.GkHold || isSkill(me.act))) {
     humanKick(me, key, power, mods, bits);
     return;
   }
@@ -201,7 +212,7 @@ function attackControl(me: PlayerState, held: number, press: number, on: number)
 
   if (onBall && (on & Key.Skill) !== 0 && d.any && me.coolT <= 0 && free(me) && me.act !== Act.GkHold) {
     // Either key may come second: Shift then arrow, or arrow then Shift.
-    if ((press & (Key.Skill | DIR_MASK)) !== 0) startSkill(me, Math.atan2(d.z, d.x));
+    if ((press & (Key.Skill | DIR_MASK)) !== 0) startSkill(me, Math.atan2(d.z, d.x), on & MODS);
   }
 
   if (!onBall && passInFlight(me.side)) {
@@ -219,16 +230,18 @@ function attackControl(me: PlayerState, held: number, press: number, on: number)
 
 /** Help the receiver meet the ball unless the human clearly steers elsewhere. */
 function receiveAssist(me: PlayerState, d: { x: number; z: number; any: boolean }, on: number): void {
-  const m = meet(me);
+  const m = receivePoint(me);
   const dx = m.x - me.x;
   const dz = m.z - me.z;
   const gap = len(dx, dz);
   const side = ctx.s.sides[me.side];
   // With a first-time kick lined up, the arrows aim it. They must not steer away from the pass.
   const aiming = side.chargeKey !== 0 || side.buffer.key !== 0;
-  const agree = aiming || !d.any || gap < 0.6 || Math.abs(angDiff(Math.atan2(d.z, d.x), Math.atan2(dz, dx))) < 1.25;
+  // Just before the ball arrives, fresh arrows already mean the first touch. They must not pull him away from it.
+  const b = ctx.s.ball;
+  const soon = len(b.x - me.x, b.z - me.z) < 0.45 * len(b.vx - me.vx, b.vz - me.vz) && gap < 1.6;
+  const agree = aiming || soon || !d.any || gap < 0.6 || Math.abs(angDiff(Math.atan2(d.z, d.x), Math.atan2(dz, dx))) < 1.25;
   if (agree) {
-    const b = ctx.s.ball;
     if (gap < 0.5 && !d.any) halt(me, Math.atan2(b.z - me.z, b.x - me.x));
     else goTo(me, m.x, m.z, sprintSpeed(me));
   } else run(me, d.x, d.z, (on & Key.Sprint) !== 0 ? sprintSpeed(me) : jogSpeed(me));

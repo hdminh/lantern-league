@@ -1,9 +1,12 @@
 import type { BallState, KickKind, PlayerState } from '../types.ts';
 import { Act, Key } from '../types.ts';
-import { BALL_R, BOX_X, BOX_Z, GOAL_H, GOAL_HALF, GRAVITY, HX, HZ, KICK_DUR, KICK_WINDUP } from '../constants.ts';
-import { airSpeed, airTime, buildPath, rollSpeed, rollTime } from './ball.ts';
-import { aimError, ctx, emit, info, jogSpeed, nearestOpponent, prog, setAct, sprintSpeed } from './ctx.ts';
-import { angDiff, clamp, dist, gauss, len, lerp, segDist } from './math.ts';
+import { BALL_R, GOAL_H, GOAL_HALF, HX, HZ, KICK_DUR, KICK_WINDUP } from '../constants.ts';
+import { aimAt, buildPath, kickSpin, rollSpeed, rollSpin } from './ball.ts';
+import { aimError, ctx, emit, info, jogSpeed, nearestOpponent, prog, setAct } from './ctx.ts';
+import { angDiff, clamp, dist, gauss, len, lerp } from './math.ts';
+import {
+  crossBall, crossing, flightTime, laneClear, longTo, passTo, pickMate, planThrough, playThrough, startOneTwo, throwTo,
+} from './passing.ts';
 
 const PASSES: readonly KickKind[] = ['pass', 'through', 'loftThrough', 'long', 'cross', 'throw', 'header'];
 
@@ -34,7 +37,7 @@ export function dropBuffer(by: PlayerState): void {
 }
 
 /** Send the ball away. The kick lands at once and the action plays from the contact frame. */
-function launch(p: PlayerState, vx: number, vy: number, vz: number, spin: number, kind: KickKind, target: number): void {
+function launch(p: PlayerState, vx: number, vy: number, vz: number, kind: KickKind, target: number, spin?: { x: number; y: number; z: number }): void {
   const { s } = ctx;
   const b = s.ball;
   dropBuffer(p);
@@ -44,13 +47,21 @@ function launch(p: PlayerState, vx: number, vy: number, vz: number, spin: number
   b.vx = vx;
   b.vy = vy;
   b.vz = vz;
-  b.spin = spin;
+  if (spin) {
+    b.wx = spin.x;
+    b.wy = spin.y;
+    b.wz = spin.z;
+  } else {
+    rollSpin(b);
+    b.wy = 0;
+  }
   b.kind = kind;
   b.kickT = 0;
   b.target = target;
   b.noTouch = p.id;
   b.noTouchT = 0.45;
   b.shooter = SHOTS.includes(kind) ? p.id : -1;
+  touched(p);
   const dir = Math.atan2(vz, vx);
   if (kind === 'throw') setAct(p, p.slot === 0 ? Act.GkThrow : Act.ThrowRelease, 0.4, dir, 0.6);
   else if (kind === 'header') setAct(p, Act.Header, 0.5, dir, 0.7);
@@ -69,98 +80,150 @@ function launch(p: PlayerState, vx: number, vy: number, vz: number, spin: number
   buildPath(b);
 }
 
-function pressure(p: PlayerState): number {
+/** Book-keeping for every contact: which foot it was, and a new number for the random errors. */
+export function touched(p: PlayerState): void {
+  const b = ctx.s.ball;
+  b.touches++;
+  p.touchT = 0;
+  const across = (b.z - p.z) * Math.cos(p.heading) - (b.x - p.x) * Math.sin(p.heading);
+  if (Math.abs(across) > 0.08) p.foot = across > 0 ? 1 : -1;
+}
+
+/** Normal random number for the present touch. */
+export const slip = (p: PlayerState, salt: number): number => gauss(ctx.cfg.seed, ctx.s.ball.touches, p.id, salt);
+
+export function pressure(p: PlayerState): number {
   return clamp(1 - (nearestOpponent(p).d - 0.8) / 2.4, 0, 1);
 }
 
-/** Aim error in radians for a kick towards dir. */
-function wobble(p: PlayerState, dir: number, rating: number, base: number, salt: number): number {
-  const { s, cfg } = ctx;
+/**
+ * How awkward the ball and the body are for a clean strike, in radians of extra error.
+ * A ball at rest beside a standing player costs nothing.
+ */
+function awkward(p: PlayerState, dir: number): number {
+  const { s } = ctx;
+  const b = s.ball;
+  if (s.phase !== 'play') return 0;
   const turn = Math.abs(angDiff(dir, p.heading));
-  const sigma = base + (99 - rating) * 0.0007 + pressure(p) * 0.022 + turn * 0.016;
-  return gauss(cfg.seed, s.tick, p.id, salt) * sigma * aimError(p.side);
+  const closing = len(b.vx - p.vx, b.vz - p.vz);
+  const far = dist(p.x, p.z, b.x, b.z);
+  return (
+    pressure(p) * 0.022 +
+    turn * 0.016 +
+    // Running flat out, the standing foot cannot be planted.
+    Math.max(0, len(p.vx, p.vz) - 5) * 0.004 +
+    // First time: the ball still moves against the foot, or bounces.
+    clamp((closing - 5) / 20, 0, 1) * 0.034 +
+    (b.y > 0.3 && b.y < 1.15 ? 0.016 + Math.min(0.02, Math.abs(b.vy) * 0.003) : 0) +
+    Math.max(0, far - 0.75) * 0.05 +
+    Math.max(0, 45 - p.stamina) * 0.0003
+  );
 }
 
-/** Multiplies the errors of a pass: 1 at a rating of 74, half at 85, double at 63. */
-const passError = (p: PlayerState): number => Math.min(3.2, 2 ** ((74 - info(p).ratings.passing) / 11));
+/** Aim error in radians for a kick towards dir. */
+function wobble(p: PlayerState, dir: number, rating: number, base: number, salt: number, ease = 1): number {
+  return slip(p, salt) * (base + (99 - rating) * 0.0006 + awkward(p, dir) * ease) * aimError(p.side);
+}
 
-export function groundPass(p: PlayerState, tx: number, tz: number, arrive: number, kind: KickKind, target: number): void {
+/** Multiplies the errors of a pass: 1 at a rating of 74, half at 87, double at 61. */
+const passError = (p: PlayerState): number => Math.min(2.4, 2 ** ((74 - info(p).ratings.passing) / 13));
+
+/** Rolling pass towards a point with launch speed v0. */
+export function groundPass(p: PlayerState, tx: number, tz: number, v0: number, kind: KickKind, target: number): void {
   const b = ctx.s.ball;
-  const d = Math.max(1.5, dist(b.x, b.z, tx, tz));
   let dir = Math.atan2(tz - b.z, tx - b.x);
   const err = passError(p);
-  dir += wobble(p, dir, info(p).ratings.passing, 0.03, 1) * err;
-  const v = clamp(rollSpeed(d, arrive), 7, 27) * (1 + gauss(ctx.cfg.seed, ctx.s.tick, p.id, 2) * 0.045 * err);
-  launch(p, Math.cos(dir) * v, 0, Math.sin(dir) * v, 0, kind, target);
+  dir += wobble(p, dir, info(p).ratings.passing, 0.014, 1, 0.55) * err;
+  const v = v0 * (1 + slip(p, 2) * 0.03 * err);
+  launch(p, Math.cos(dir) * v, 0, Math.sin(dir) * v, kind, target);
 }
 
-/** Lofted ball that lands at the target after time t. */
-export function loft(p: PlayerState, tx: number, tz: number, t: number, kind: KickKind, target: number, landY = BALL_R): void {
+/** Lofted ball that lands at the target after time t. back and side are spin in rad/s, see kickSpin. */
+export function loft(
+  p: PlayerState, tx: number, tz: number, t: number, kind: KickKind, target: number, landY = BALL_R, back = 0, side = 0,
+): void {
   const b = ctx.s.ball;
+  const dir = Math.atan2(tz - b.z, tx - b.x);
   const d = Math.max(2, dist(b.x, b.z, tx, tz));
-  let dir = Math.atan2(tz - b.z, tx - b.x);
   // Throws are made with the hands.
   const err = kind === 'throw' ? 1 : passError(p);
-  dir += wobble(p, dir, info(p).ratings.passing, 0.012, 3) * err;
-  const v = airSpeed(d, t) * (1 + gauss(ctx.cfg.seed, ctx.s.tick, p.id, 4) * 0.03 * err);
-  const vy = (landY - b.y + 0.5 * GRAVITY * t * t) / t;
-  launch(p, Math.cos(dir) * v, vy, Math.sin(dir) * v, 0, kind, target);
+  const spin = kickSpin(Math.cos(dir), Math.sin(dir), back, side);
+  const v = aimAt(b, b.x + Math.cos(dir) * d, landY, b.z + Math.sin(dir) * d, t, spin);
+  const turn = wobble(p, dir, info(p).ratings.passing, 0.01, 3, 0.55) * err;
+  const c = Math.cos(turn);
+  const n = Math.sin(turn);
+  const f = 1 + slip(p, 4) * 0.02 * err;
+  launch(p, (v.vx * c - v.vz * n) * f, v.vy * (1 + slip(p, 8) * 0.01 * err), (v.vx * n + v.vz * c) * f, kind, target, spin);
 }
 
-export const flightTime = (d: number): number => clamp(0.75 + d * 0.026, 0.9, 2.3);
-
 export function shoot(p: PlayerState, aimZ: number, aimY: number, power: number, kind: 'shot' | 'finesse' | 'chip' | 'header'): void {
-  const { s, cfg } = ctx;
+  const { s } = ctx;
   const b = s.ball;
   const r = info(p).ratings;
   const gx = HX * s.attack[p.side];
   const d = Math.max(1, dist(b.x, b.z, gx, aimZ));
-  let dir = Math.atan2(aimZ - b.z, gx - b.x);
+  const dir = Math.atan2(aimZ - b.z, gx - b.x);
+  const cx = Math.cos(dir);
+  const cz = Math.sin(dir);
   let v: number;
-  let spin = 0;
-  let base = 0.036;
+  let base = 0.025;
+  let spin = kickSpin(cx, cz, 0, 0);
   if (kind === 'finesse') {
-    v = 19 + power * 5 + (r.shooting - 60) * 0.04;
-    base = 0.03;
-  } else if (kind === 'header') {
-    v = 11 + power * 6;
-    base = 0.05;
-  } else {
-    v = 19 + power * 10 + (r.shooting - 60) * 0.07;
-    base += Math.max(0, power - 0.8) * 0.09;
-  }
-  // Direct free kicks are struck slower so they can climb over a wall.
-  if (s.phase === 'freekick') v = Math.min(v, 17 + power * 6);
-  s.stats[p.side].shots++;
-  if (kind === 'chip') {
-    const t = clamp(0.8 + d * 0.022, 0.9, 1.5);
-    dir += wobble(p, dir, r.shooting, 0.015, 5);
-    // Half power drops the ball just under the bar. A tap falls short and a full charge can fly over.
-    const vh = airSpeed(d * (1 + (power - 0.5) * 0.34), t);
-    launch(p, Math.cos(dir) * vh, (0.9 - b.y + 0.5 * GRAVITY * t * t) / t, Math.sin(dir) * vh, 0, 'chip', -1);
-    return;
-  }
-  const t = airTime(d, v);
-  if (kind === 'finesse') {
+    v = 18.5 + power * 6 + (r.shooting - 60) * 0.05;
+    base = 0.021;
     // Curl towards the far post: start outside the line and bend back to it.
     const side = Math.sign(b.z - aimZ) * Math.sign(gx) || 1;
-    spin = 0.42 * side * clamp(d / 16, 0.4, 1.2);
-    dir -= (spin * t) / 2;
+    spin = kickSpin(cx, cz, 4, 52 * side * clamp(d / 16, 0.5, 1));
+  } else if (kind === 'header') {
+    v = 10.5 + power * 7;
+    base = 0.04;
+  } else {
+    v = 19.5 + power * 10.5 + (r.shooting - 60) * 0.1;
+    base += Math.max(0, power - 0.8) * 0.09;
+    // Struck through the middle it stays true. Hit very hard, it dips a little.
+    spin = kickSpin(cx, cz, -14 * power, slip(p, 9) * 6);
   }
-  dir += wobble(p, dir, r.shooting, base, 5);
-  const y = aimY + gauss(cfg.seed, s.tick, p.id, 6) * (0.12 + d * 0.012 + Math.max(0, power - 0.8) * 1.6);
-  // Next to the goal the time is so short that a small rise would need a huge speed. Limit only the rise:
-  // the part that makes up for gravity grows with the distance.
-  const vy = clamp((Math.max(BALL_R, y) - b.y) / t, -v * 0.6, v * 0.4) + 0.5 * GRAVITY * t;
+  // Direct free kicks are struck slower so they can climb over a wall.
+  if (s.phase === 'freekick') v = Math.min(v, 18 + power * 6.5);
+  s.stats[p.side].shots++;
+  const turn = wobble(p, dir, r.shooting, kind === 'chip' ? 0.015 : base, 5, 0.75);
+  if (kind === 'chip') {
+    const t = clamp(0.85 + d * 0.024, 0.95, 1.6);
+    // Half power drops the ball just under the bar. A tap falls short and a full charge can fly over.
+    const l = d * (1 + (power - 0.5) * 0.34);
+    spin = kickSpin(cx, cz, 30, 0);
+    const k = aimAt(b, b.x + cx * l, 0.9, b.z + cz * l, t, spin);
+    send(p, k, turn, slip(p, 6) * 0.02 * aimError(p.side), 'chip', spin);
+    return;
+  }
+  // Next to the goal a small rise would need a steep kick, which nobody manages at that speed.
+  const y = clamp(aimY, Math.max(BALL_R + 0.02, b.y - d * 0.6), b.y + d * 0.38);
+  const k = aimAt(b, gx, y, aimZ, d / v, spin, v);
+  // Leaning back into a full-power shot lifts it.
+  const lean = kind === 'shot' ? Math.max(0, power - 0.8) * 0.17 : 0;
+  const rise = (slip(p, 6) * (0.014 + awkward(p, dir) * 0.6 + (99 - r.shooting) * 0.0004) + Math.abs(slip(p, 10)) * lean) * aimError(p.side);
   if (kind === 'header') s.stats[p.side].passes--; // launch counts headers as passes
-  launch(p, Math.cos(dir) * v, vy, Math.sin(dir) * v, spin, kind, -1);
+  send(p, k, turn, rise, kind, spin);
   b.shooter = p.id;
+}
+
+/** Launch a solved kick, turned sideways and upwards by the kicker's errors. */
+function send(p: PlayerState, k: { vx: number; vy: number; vz: number }, turn: number, rise: number, kind: KickKind, spin: { x: number; y: number; z: number }): void {
+  const flat = len(k.vx, k.vz);
+  const v = Math.sqrt(flat * flat + k.vy * k.vy);
+  const a = Math.atan2(k.vz, k.vx) + turn;
+  // From a ball on the ground nothing goes downwards.
+  const low = ctx.s.ball.y < 0.3 ? 0 : -0.9;
+  const up = clamp(Math.atan2(k.vy, flat) + rise, low, 1.2);
+  launch(p, Math.cos(a) * Math.cos(up) * v, Math.sin(up) * v, Math.sin(a) * Math.cos(up) * v, kind, -1, spin);
 }
 
 export function clearBall(p: PlayerState, dir: number): void {
   const b = ctx.s.ball;
-  const a = dir + gauss(ctx.cfg.seed, ctx.s.tick, p.id, 7) * 0.12;
-  launch(p, Math.cos(a) * 21, b.y > 1.1 ? 6 : 10.5, Math.sin(a) * 21, 0, b.y > 1.1 ? 'header' : 'clear', -1);
+  const a = dir + slip(p, 7) * 0.12;
+  const c = Math.cos(a);
+  const z = Math.sin(a);
+  launch(p, c * 22, b.y > 1.1 ? 6 : 10.5, z * 22, b.y > 1.1 ? 'header' : 'clear', -1, kickSpin(c, z, 18, 0));
 }
 
 /**
@@ -169,16 +232,12 @@ export function clearBall(p: PlayerState, dir: number): void {
  */
 export function deflect(p: PlayerState, vx: number, vy: number, vz: number, rebound = false): void {
   const b = ctx.s.ball;
-  if (!rebound && b.offside !== 0) {
-    // A defender who plays the ball on purpose ends the offside. An attacker's touch judges it anew.
-    const flagged = (b.offside & 0x7ff) !== 0 ? 0 : 1;
-    b.offside = p.side === flagged ? offsideMask(p) : 0;
-  }
+  if (!rebound) judgeOffside(p);
   b.owner = -1;
   b.vx = vx;
   b.vy = vy;
   b.vz = vz;
-  b.spin = 0;
+  b.wx = b.wy = b.wz = 0;
   b.kind = 'touch';
   b.kickT = 0;
   b.target = -1;
@@ -187,144 +246,16 @@ export function deflect(p: PlayerState, vx: number, vy: number, vz: number, rebo
   b.lastTouch = p.id;
   b.noTouch = p.id;
   b.noTouchT = 0.3;
+  touched(p);
   buildPath(b);
 }
 
-/* ---------------- choosing targets ---------------- */
-
-/** Clearance of the lane from the ball to a point, in metres to the closest opponent. */
-export function laneClear(p: PlayerState, tx: number, tz: number): number {
-  const { s } = ctx;
-  const b = s.ball;
-  let best = 12;
-  const from = p.side === 0 ? 11 : 0;
-  for (let i = from; i < from + 11; i++) {
-    const o = s.players[i];
-    if (o.off) continue;
-    if (dist(o.x, o.z, b.x, b.z) < 1.1) continue;
-    const d = segDist(o.x, o.z, b.x, b.z, tx, tz);
-    if (d < best) best = d;
-  }
-  return best;
-}
-
-type PickMode = 'pass' | 'through' | 'long';
-
-/** Team-mate that best fits an aim direction and the power used. */
-export function pickMate(p: PlayerState, dir: number, aimed: boolean, power: number, mode: PickMode): PlayerState | null {
-  const { s } = ctx;
-  const b = s.ball;
-  const want = mode === 'long' ? lerp(18, 58, power) : lerp(7, 34, power);
-  let best: PlayerState | null = null;
-  let bestCost = 1e9;
-  const from = p.side === 0 ? 0 : 11;
-  for (let i = from; i < from + 11; i++) {
-    const m = s.players[i];
-    if (m === p || m.off || m.act === Act.Down) continue;
-    const d = dist(b.x, b.z, m.x, m.z);
-    if (d < 2.5 || (mode === 'long' && d < 11)) continue;
-    const off = Math.abs(angDiff(Math.atan2(m.z - b.z, m.x - b.x), dir));
-    if (off > (aimed ? 0.95 : 1.5)) continue;
-    let cost = off * 2.1 + Math.abs(d - want) * (power < 0.25 ? 0.018 : 0.032);
-    if (mode !== 'long') cost += Math.max(0, 1.6 - laneClear(p, m.x, m.z)) * 0.32;
-    if (prog(p.side, m.x) > ctx.line[p.side] + 0.25) cost += 0.6;
-    if (mode === 'through') cost -= clamp(prog(p.side, m.x - b.x) / 30, -0.4, 0.4);
-    if (m.slot === 0) cost += 0.55;
-    if (cost < bestCost) {
-      bestCost = cost;
-      best = m;
-    }
-  }
-  return best;
-}
-
-export function passTo(p: PlayerState, m: PlayerState, power: number): void {
+/** A defender who plays the ball on purpose ends the offside. An attacker's touch judges it anew. */
+export function judgeOffside(p: PlayerState): void {
   const b = ctx.s.ball;
-  // Good passers also hit the ball crisper, which leaves less time to step in.
-  const arrive = 7.5 + power * 4 + clamp((info(p).ratings.passing - 72) * 0.05, -1.2, 0.8);
-  let tx = m.x;
-  let tz = m.z;
-  // Two rounds are enough: the lead changes the distance only a little.
-  for (let i = 0; i < 2; i++) {
-    const d = dist(b.x, b.z, tx, tz);
-    const t = rollTime(rollSpeed(d, arrive), arrive);
-    tx = clamp(m.x + m.vx * t * 0.75, -HX + 0.8, HX - 0.8);
-    tz = clamp(m.z + m.vz * t * 0.75, -HZ + 0.8, HZ - 0.8);
-  }
-  groundPass(p, tx, tz, arrive, 'pass', m.id);
-}
-
-/** Play the ball ahead of a runner. Lead grows with power. */
-export function throughTo(p: PlayerState, m: PlayerState, power: number, lofted: boolean): void {
-  const { s } = ctx;
-  const b = s.ball;
-  const fwd = s.attack[p.side];
-  let dx = fwd * 1.0 + m.vx * 0.12;
-  let dz = m.vz * 0.12 - Math.sign(m.z) * (Math.abs(m.z) > 18 ? 0.25 : 0.05);
-  const l = len(dx, dz);
-  dx /= l;
-  dz /= l;
-  const lead = lerp(5, 17, power);
-  const run = sprintSpeed(m);
-  const tx = clamp(m.x + dx * lead, -HX + 2.5, HX - 2.5);
-  const tz = clamp(m.z + dz * lead, -HZ + 1.5, HZ - 1.5);
-  const reach = dist(m.x, m.z, tx, tz) / run + 0.25;
-  const d = dist(b.x, b.z, tx, tz);
-  m.runT = 2.6;
-  m.runX = tx;
-  m.runZ = tz;
-  if (lofted) {
-    loft(p, tx, tz, clamp(reach, flightTime(d) * 0.85, 2.4), 'loftThrough', m.id);
-    return;
-  }
-  // Slowest arrival speed that still gets the ball there as the runner does.
-  let arrive = 3.5;
-  while (arrive < 11 && rollTime(rollSpeed(d, arrive), arrive) > reach) arrive += 1;
-  groundPass(p, tx, tz, arrive, 'through', m.id);
-}
-
-/** True when the carrier is wide and high enough for a long ball to become a cross. */
-export function crossing(p: PlayerState): boolean {
-  return prog(p.side, p.x) > HX - 27 && Math.abs(p.z) > BOX_Z * 0.72;
-}
-
-export function crossBall(p: PlayerState, power: number): void {
-  const { s } = ctx;
-  const fwd = s.attack[p.side];
-  const far = -Math.sign(p.z);
-  let best: PlayerState | null = null;
-  let score = -1e9;
-  const from = p.side === 0 ? 0 : 11;
-  for (let i = from; i < from + 11; i++) {
-    const m = s.players[i];
-    if (m === p || m.off || m.slot === 0) continue;
-    const u = prog(p.side, m.x);
-    if (u < HX - BOX_X - 5 || Math.abs(m.z) > BOX_Z) continue;
-    const space = nearestOpponent(m).d;
-    const v = Math.min(space, 4) * 0.5 - Math.abs(m.z - far * lerp(-4, 9, power)) * 0.14 + (u - HX + BOX_X) * 0.05;
-    if (v > score) {
-      score = v;
-      best = m;
-    }
-  }
-  const t = 1.15 + dist(p.x, p.z, HX * fwd, 0) * 0.012;
-  if (best) {
-    const tx = clamp(best.x + best.vx * t * 0.5 + fwd * 1.2, -HX + 3, HX - 3);
-    const tz = best.z + best.vz * t * 0.5;
-    loft(p, tx, tz, t, 'cross', best.id, 1.7);
-  } else loft(p, fwd * (HX - 8.5), far * lerp(-3, 8, power), t, 'cross', -1, 1.6);
-}
-
-export function longTo(p: PlayerState, m: PlayerState): void {
-  const b = ctx.s.ball;
-  let tx = m.x;
-  let tz = m.z;
-  for (let i = 0; i < 2; i++) {
-    const t = flightTime(dist(b.x, b.z, tx, tz));
-    tx = clamp(m.x + m.vx * t * 0.7, -HX + 2, HX - 2);
-    tz = clamp(m.z + m.vz * t * 0.7, -HZ + 1, HZ - 1);
-  }
-  loft(p, tx, tz, flightTime(dist(b.x, b.z, tx, tz)), 'long', m.id, 0.5);
+  if (b.offside === 0) return;
+  const flagged = (b.offside & 0x7ff) !== 0 ? 0 : 1;
+  b.offside = p.side === flagged ? offsideMask(p) : 0;
 }
 
 /* ---------------- a human's kick ---------------- */
@@ -402,14 +333,14 @@ export function humanKick(p: PlayerState, key: number, power: number, mods: numb
     if (m) longTo(p, m);
     else {
       const l = lerp(18, 52, power);
-      loft(p, clamp(b.x + Math.cos(dir) * l, -HX + 1, HX - 1), clamp(b.z + Math.sin(dir) * l, -HZ + 1, HZ - 1), flightTime(l), 'long', -1);
+      loft(p, clamp(b.x + Math.cos(dir) * l, -HX + 1, HX - 1), clamp(b.z + Math.sin(dir) * l, -HZ + 1, HZ - 1), flightTime(l), 'long', -1, BALL_R, 26);
     }
     return;
   }
   if (key === Key.Through && !(mods & Key.ModZ)) {
-    const m = pickMate(p, dir, d.any, power, 'through');
-    if (m && m.slot !== 0) {
-      throughTo(p, m, power, (mods & Key.ModQ) !== 0);
+    const plan = planThrough(p, { dir: d.any ? dir : NaN, power, lofted: (mods & Key.ModQ) !== 0 });
+    if (plan) {
+      playThrough(p, plan);
       return;
     }
   }
@@ -421,34 +352,8 @@ export function humanKick(p: PlayerState, key: number, power: number, mods: numb
     if (key === Key.Through && mods & Key.ModZ) startOneTwo(p);
   } else {
     const l = lerp(8, 26, power);
-    groundPass(p, clamp(b.x + Math.cos(dir) * l, -HX - 1, HX + 1), clamp(b.z + Math.sin(dir) * l, -HZ - 1, HZ + 1), 3, 'pass', -1);
+    groundPass(p, clamp(b.x + Math.cos(dir) * l, -HX - 1, HX + 1), clamp(b.z + Math.sin(dir) * l, -HZ - 1, HZ + 1), rollSpeed(l, 2.5), 'pass', -1);
   }
-}
-
-/** One-two: the passer keeps running so the return ball can find them. */
-export function startOneTwo(p: PlayerState): void {
-  const { s } = ctx;
-  p.runT = 2.8;
-  p.runX = clamp(p.x + s.attack[p.side] * 20, -HX + 4, HX - 4);
-  p.runZ = clamp(p.z * 0.9, -HZ + 3, HZ - 3);
-}
-
-export function throwTo(p: PlayerState, dir: number, aimed: boolean, power: number): void {
-  const b = ctx.s.ball;
-  const m = pickMate(p, dir, aimed, power * 0.7, 'pass');
-  let tx = b.x + Math.cos(dir) * 9;
-  let tz = b.z + Math.sin(dir) * 9;
-  if (m) {
-    tx = m.x + m.vx * 0.5;
-    tz = m.z + m.vz * 0.5;
-  }
-  const max = 24;
-  const d = dist(b.x, b.z, tx, tz);
-  if (d > max) {
-    tx = b.x + ((tx - b.x) / d) * max;
-    tz = b.z + ((tz - b.z) / d) * max;
-  }
-  loft(p, clamp(tx, -HX + 0.5, HX - 0.5), clamp(tz, -HZ + 0.7, HZ - 0.7), clamp(Math.min(d, max) / 13, 0.5, 1.5), 'throw', m ? m.id : -1, 0.5);
 }
 
 /** Expected value of a shot from here, 0..1. */

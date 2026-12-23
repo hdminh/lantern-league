@@ -203,7 +203,7 @@ class FakeContext {
 const EVENT_TYPES = Object.keys({
   whistle: true, kick: true, bounce: true, post: true, tackle: true, foul: true, yellow: true, red: true,
   offside: true, save: true, goal: true, miss: true, corner: true, throwin: true, goalkick: true,
-  freekick: true, penalty: true, kickoff: true, halftime: true, fulltime: true,
+  freekick: true, penalty: true, kickoff: true, halftime: true, fulltime: true, touch: true,
 } satisfies Record<EventType, true>) as EventType[];
 
 let nextId = 1;

@@ -165,15 +165,15 @@ describe('keys', () => {
   it('a high ball that arrives while the kick key is down is headed once, by that key', () => {
     let headed = 0;
     for (let seed = 0; seed < 30; seed++) {
-      const r = new Rig({ seed }).give(6, -10, 0).put(9, 24, 2).tap(Long, 25, Right);
-      const before = r.ev.filter((e) => e.type === 'kick').length;
+      const r = new Rig({ seed }).give(6, -10, 0).put(9, 24, 2).put(13, 27, 3).tap(Long, 25, Right);
+      const before = r.ev.filter((e) => e.type === 'kick' && e.side === 0).length;
       r.until((s) => s.ball.owner >= 0 || s.ball.lastTouch === 9, 200, Pass | Right);
       if (r.s.ball.owner >= 0 || r.s.ball.lastTouch !== 9) continue;
       headed++;
       expect(r.s.sides[0].chargeKey).toBe(0);
       r.run(10, Pass | Right).run(5);
       expect(r.s.sides[0].buffer.key).toBe(0);
-      expect(r.ev.filter((e) => e.type === 'kick').length).toBe(before + 1);
+      expect(r.ev.filter((e) => e.type === 'kick' && e.side === 0).length).toBe(before + 1);
     }
     expect(headed).toBeGreaterThan(3);
   });

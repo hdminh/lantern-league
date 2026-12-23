@@ -1,14 +1,17 @@
 import type { GameState, MatchConfig, MatchEvent, PlayerState, Side, SideState, SideStats } from '../types.ts';
-import { Act } from '../types.ts';
+import { Act, isSkill } from '../types.ts';
 import { BALL_R, DT, HX, HZ, RESTART_TIMEOUT } from '../constants.ts';
-import { penaltyDive, restartAi, takeRestart, teamAi } from './ai.ts';
+import { restartAi, takeRestart, teamAi } from './ai.ts';
 import { buildPath, stepBall } from './ball.ts';
 import { ctx, emit, hasBall, ownerSide, passInFlight, updateLines } from './ctx.ts';
+import { carryInHands, dribble, lose, steerCarrier, shieldBall } from './dribble.ts';
 import { humanTick } from './human.ts';
 import type { HumanTick } from './human.ts';
 import { halt, intents, movePlayer, run, separate } from './movement.ts';
-import { carryBall, resolveLoose, resolvePokes, resolveTackles } from './possession.ts';
+import { penaltyDive, resolveKeepers } from './keeper.ts';
+import { resolveLoose, resolvePokes, resolveTackles } from './possession.ts';
 import { checkBounds, isRestart, startRestart, tickClock, tickPhase } from './rules.ts';
+import { skillBall } from './skills.ts';
 import { autoSwitch, updateNext } from './switching.ts';
 
 const newStats = (): SideStats => ({
@@ -27,14 +30,15 @@ export function createState(cfg: MatchConfig): GameState {
     id, side: (id < 11 ? 0 : 1) as Side, slot: id % 11, x: 0, z: 0, vx: 0, vz: 0,
     heading: id < 11 ? 0 : Math.PI, act: Act.Move, actT: 0, actDur: 0, actDir: 0, actPow: 0,
     stamina: 100, runT: 0, runX: 0, runZ: 0, coolT: 0, yellow: 0, off: false, stance: 0,
+    touchT: 9, touchDur: 0, foot: 1,
   }));
   const firstKickoff = ((cfg.seed >>> 3) & 1) as Side;
   const s: GameState = {
     tick: 0, phase: 'kickoff', phaseT: 0, restartSide: firstKickoff, taker: -1, spotX: 0, spotZ: 0,
     half: 1, clock: 0, added: 0, score: [0, 0], attack: [1, -1], firstKickoff, players,
     ball: {
-      x: 0, y: BALL_R, z: 0, vx: 0, vy: 0, vz: 0, spin: 0, owner: -1, lastTouch: -1, target: -1,
-      kind: 'none', kickT: 9, noTouch: -1, noTouchT: 0, offside: 0, shooter: -1,
+      x: 0, y: BALL_R, z: 0, vx: 0, vy: 0, vz: 0, wx: 0, wy: 0, wz: 0, owner: -1, lastTouch: -1, target: -1,
+      kind: 'none', kickT: 9, noTouch: -1, noTouchT: 0, offside: 0, shooter: -1, touches: 0,
     },
     sides: [newSide(0), newSide(11)], stats: [newStats(), newStats()], goals: [], cut: 0,
   };
@@ -84,6 +88,7 @@ export function step(cfg: MatchConfig, s: GameState, inputs: readonly [number, n
     }
     p.runT = Math.max(0, p.runT - DT);
     p.coolT = Math.max(0, p.coolT - DT);
+    p.touchT = Math.min(9, p.touchT + DT);
     halt(p);
   }
 
@@ -126,6 +131,7 @@ export function step(cfg: MatchConfig, s: GameState, inputs: readonly [number, n
     penaltyDive(def, (d & 2) !== 0 ? 1 : (d & 1) !== 0 ? -1 : 0);
   }
 
+  if (s.phase === 'play' && b.owner >= 0) steerCarrier(s.players[b.owner]);
   for (const p of s.players) if (!p.off) movePlayer(p, intents[p.id]);
   separate();
 
@@ -136,15 +142,17 @@ export function step(cfg: MatchConfig, s: GameState, inputs: readonly [number, n
   const px = b.x;
   const py = b.y;
   const pz = b.z;
+  /** A hand or a foot has already moved the ball. */
+  let held = isRestart(s.phase) && s.taker >= 0;
   if (s.phase === 'play' && b.owner >= 0) {
     const o = s.players[b.owner];
-    if (o.off || o.act === Act.Down || o.act === Act.Stumble || o.act === Act.Slide) {
-      b.owner = -1;
-      b.kickT = 0;
-      b.kind = 'touch';
-    } else carryBall(o);
+    if (o.act === Act.GkHold) {
+      carryInHands(o);
+      held = true;
+    } else if (o.off || o.act === Act.Down || o.act === Act.Stumble || o.act === Act.Slide) lose(o, false);
+    else held = isSkill(o.act) ? skillBall(o) : shieldBall(o);
   }
-  if (b.owner < 0 && !(isRestart(s.phase) && s.taker >= 0)) {
+  if (!held) {
     const hit = stepBall(b, DT);
     if (hit > 1.8) emit('bounce', 0, -1, Math.min(1, hit / 12));
   }
@@ -152,12 +160,12 @@ export function step(cfg: MatchConfig, s: GameState, inputs: readonly [number, n
   checkBounds(px, py, pz);
   if (s.phase === 'play') resolveTackles();
   if (s.phase === 'play') resolvePokes();
-  if (s.phase === 'play') resolveLoose(px, pz);
+  if (s.phase === 'play' && b.owner >= 0) dribble(s.players[b.owner]);
+  else if (s.phase === 'play' && !resolveKeepers(px, py, pz)) resolveLoose(px, py, pz);
   tickClock();
 
   const own = ownerSide();
   if (s.phase === 'play' && own >= 0) s.stats[own as Side].possessionTicks++;
-  if (b.owner < 0) buildPath(b);
   for (const side of [0, 1] as const) {
     if (cfg.control[side] === 'human' && s.phase === 'play') autoSwitch(side, false);
     updateNext(side);

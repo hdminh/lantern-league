@@ -1,8 +1,10 @@
 import type { PlayerState } from '../types.ts';
-import { Act } from '../types.ts';
+import { Act, isSkill } from '../types.ts';
 import { BOX_X, BOX_Z, DT, HX, HZ } from '../constants.ts';
-import { ctx, info, sprintSpeed } from './ctx.ts';
+import { ctx, info } from './ctx.ts';
+import { DIVE_LOAD, diveSpeed } from './keeper.ts';
 import { angDiff, clamp, len } from './math.ts';
+import { skillBody } from './skills.ts';
 
 /** Where each player wants to go this tick. */
 export interface Intent {
@@ -41,19 +43,25 @@ export function goTo(p: PlayerState, tx: number, tz: number, v: number, face = N
   else run(p, dx, dz, Math.min(v, d * 3.2), face);
 }
 
-const diveSpeed = (p: PlayerState): number => 4.6 + (info(p).ratings.keeping - 60) * 0.055;
-
 export function movePlayer(p: PlayerState, i: Intent): void {
   let wx = i.x * i.v;
   let wz = i.z * i.v;
-  let accel = i.v > 6.3 ? 12 : 17;
+  /** Set for actions that move the body in their own way. */
+  let accel = 0;
   let turn = 11;
   const ax = Math.cos(p.actDir);
   const az = Math.sin(p.actDir);
-  const busy = p.act !== Act.Move && p.actT < p.actDur;
+  const busy = p.act !== Act.Move && p.act !== Act.Trap && p.actT < p.actDur;
   let face = i.face;
 
-  if (busy) {
+  if (busy && isSkill(p.act)) {
+    const k = skillBody(p);
+    wx = Math.cos(k.dir) * k.v;
+    wz = Math.sin(k.dir) * k.v;
+    accel = k.accel;
+    face = k.face;
+    turn = k.turn;
+  } else if (busy) {
     switch (p.act) {
       case Act.Kick:
       case Act.Header:
@@ -76,36 +84,19 @@ export function movePlayer(p: PlayerState, i: Intent): void {
         face = p.actDir;
         break;
       }
-      case Act.SkillSpin:
-      case Act.SkillStep:
-        wx = ax * 5.9;
-        wz = az * 5.9;
-        accel = 42;
-        face = p.actDir;
-        turn = 16;
-        break;
-      case Act.SkillBurst: {
-        const v = sprintSpeed(p) * 1.1;
-        wx = ax * v;
-        wz = az * v;
-        accel = 34;
-        face = p.actDir;
-        break;
-      }
-      case Act.SkillDrag:
-        wx = ax * 3.8;
-        wz = az * 3.8;
-        accel = 34;
-        face = p.heading;
-        break;
       case Act.GkDive: {
-        const v = p.actT < 0.45 ? diveSpeed(p) : p.actT < 0.6 ? 1.5 : 0;
+        const v = p.actT < DIVE_LOAD ? 0.5 : p.actT < 0.5 ? diveSpeed(p) : p.actT < 0.7 ? 1.6 : 0;
         wx = ax * v;
         wz = az * v;
         accel = 70;
         face = p.heading;
         break;
       }
+      case Act.GkSave:
+        wx = wz = 0;
+        accel = 24;
+        face = p.heading;
+        break;
       case Act.GkHold:
         wx *= 0.55;
         wz *= 0.55;
@@ -127,13 +118,22 @@ export function movePlayer(p: PlayerState, i: Intent): void {
 
   let dx = wx - p.vx;
   let dz = wz - p.vz;
-  const dl = len(dx, dz);
-  // Braking and turning are quicker than speeding up.
-  if (!busy && wx * p.vx + wz * p.vz < 0) accel *= 1.35;
-  const step = accel * DT;
-  if (dl > step) {
-    dx *= step / dl;
-    dz *= step / dl;
+  let limit: number;
+  if (accel > 0) limit = len(dx, dz) / (accel * DT);
+  else {
+    // A running body has inertia. The faster it goes, the less is left to speed up with or to turn on.
+    const v = len(p.vx, p.vz);
+    const hx = v > 0.2 ? p.vx / v : i.x;
+    const hz = v > 0.2 ? p.vz / v : i.z;
+    const along = dx * hx + dz * hz;
+    const across = dz * hx - dx * hz;
+    const a = along > 0 ? 13.5 - 0.8 * v : 17;
+    const c = 17.5 - 0.75 * v;
+    limit = Math.sqrt((along * along) / (a * a) + (across * across) / (c * c)) / DT;
+  }
+  if (limit > 1) {
+    dx /= limit;
+    dz /= limit;
   }
   p.vx += dx;
   p.vz += dz;
