@@ -30,7 +30,7 @@ jobs:
       - run: npm run typecheck
       - run: npm run build
         env:
-          # Pages only hosts files, so this build has no online play.
+          # Pages only hosts files. Online matches run on the server that render.yaml describes.
           VITE_SERVER_URL: wss://lantern-league.onrender.com/ws
           VITE_SOURCE_URL: ${{ github.server_url }}/${{ github.repository }}
       - uses: actions/configure-pages@v6

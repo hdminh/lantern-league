@@ -3,8 +3,8 @@
 An original 11v11 football game for the browser. Play against the AI at three levels, or against a friend with a room code.
 The game, clubs, players, stadium and sound are invented. It is not connected to any real club, league or other game.
 
-**[Play against the AI in the browser](https://hdminh.github.io/lantern-league/)**. That page is a plain file host, so
-online matches need the game server below.
+**[Play in the browser](https://hdminh.github.io/lantern-league/)**, against the AI or online against a friend. The page
+comes from GitHub Pages and the matches run on a small server on Render's free plan, which may need a minute to wake up.
 
 ## Play on your computer
 
