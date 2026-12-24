@@ -8,7 +8,7 @@ import { DEFAULT_HALF_SECONDS } from '../shared/constants.ts';
 import { step } from '../shared/engine/index.ts';
 import { isTeamId } from '../shared/teams.ts';
 import type { ClientMsg, ServerMsg } from '../shared/types.ts';
-import { Visitors, clientKey, isOwnPage, parseOrigins } from './access.ts';
+import { Visitors, clientKey, describeProxies, isOwnPage, parseOrigins } from './access.ts';
 import { randomCode } from './codes.ts';
 import { isLocalRequest, lanAddresses } from './lan.ts';
 import { MAX_PAYLOAD, RateLimit, parseClientMsg } from './messages.ts';
@@ -41,8 +41,8 @@ export interface ServerOptions extends Partial<RoomOptions> {
   warn?: (text: string) => void;
   /** The server is on the internet, so /lan.json is switched off. */
   publicHost?: boolean;
-  /** Take client addresses from X-Forwarded-For. Only right when every client comes through a proxy. */
-  trustProxy?: boolean;
+  /** Number of proxies that every client comes through. Its address is that far from the end of X-Forwarded-For. */
+  trustProxy?: number;
   /** Origins that may connect although their host differs from the Host header. */
   allowedOrigins?: readonly string[];
 }
@@ -66,7 +66,7 @@ export function createServer(options: ServerOptions = {}): GameServer {
   const unplayedMs = options.unplayedMs ?? 2 * 60 * 60_000;
   const heartbeatMs = options.heartbeatMs ?? 3000;
   const maxRooms = options.maxRooms ?? 500;
-  const trustProxy = options.trustProxy ?? false;
+  const trustProxy = options.trustProxy ?? 0;
   const allowedOrigins = options.allowedOrigins ?? [];
   const graceMs = options.graceMs ?? 20_000;
   const roomOptions: RoomOptions = {
@@ -101,8 +101,9 @@ export function createServer(options: ServerOptions = {}): GameServer {
     path: '/ws',
     maxPayload: MAX_PAYLOAD,
     verifyClient: ({ req }, done) => {
-      if (!trustProxy && req.headers['x-forwarded-for'] !== undefined) {
-        warnOnce('A proxy forwards connections. All its players share one limit until TRUST_PROXY=1 is set.');
+      if (req.headers['x-forwarded-for'] !== undefined) {
+        if (trustProxy === 0) warnOnce('A proxy forwards connections. All its players share one limit until TRUST_PROXY=1 is set.');
+        else if (warned.size === 0) warnOnce(describeProxies(req, trustProxy));
       }
       if (!isOwnPage(req, allowedOrigins)) {
         warnOnce('Refused a page from another address. If it is your own page, add its origin to ALLOWED_ORIGINS.');
@@ -272,13 +273,18 @@ export function createServer(options: ServerOptions = {}): GameServer {
   };
 }
 
+function proxyCount(text = '0'): number {
+  if (!/^\d$/.test(text)) throw new Error(`TRUST_PROXY is the number of proxies in front, 0 to 9, not: ${text}`);
+  return Number(text);
+}
+
 async function main(): Promise<void> {
   const wanted = Number(process.env.PORT || 8787);
   if (!Number.isInteger(wanted) || wanted < 0 || wanted > 65535) throw new Error(`PORT is not a valid port: ${process.env.PORT}`);
   const server = createServer({
     warn: (text) => console.warn(`  Note: ${text}`),
     publicHost: process.env.PUBLIC === '1',
-    trustProxy: process.env.TRUST_PROXY === '1',
+    trustProxy: proxyCount(process.env.TRUST_PROXY),
     allowedOrigins: parseOrigins(process.env.ALLOWED_ORIGINS),
   });
   const port = await server.listen(wanted);

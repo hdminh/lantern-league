@@ -14,11 +14,25 @@ export function isLoopback(address = ''): boolean {
  * What the limits count by, or null for this computer, which has no limits: behind a proxy on the same
  * machine every player seems to come from here, unless the proxy is trusted to say who they are.
  */
-export function clientKey(req: IncomingMessage, trustProxy: boolean): string | null {
-  // The proxy adds the last entry itself. Anything before it comes from the client and can be made up.
-  const last = trustProxy ? String(req.headers['x-forwarded-for'] ?? '').split(',').at(-1)!.trim() : '';
-  const address = (isIP(last) ? last : (req.socket.remoteAddress ?? '')).toLowerCase().replace(/^::ffff:/, '');
+export function clientKey(req: IncomingMessage, proxies: number): string | null {
+  // Every proxy adds one entry at the end. Anything before those comes from the client and can be made up.
+  const told = proxies > 0 ? (forwardedFor(req).at(-proxies) ?? '') : '';
+  const address = (isIP(told) ? told : (req.socket.remoteAddress ?? '')).toLowerCase().replace(/^::ffff:/, '');
   return isLoopback(address) ? null : network(address);
+}
+
+const forwardedFor = (req: IncomingMessage): string[] =>
+  String(req.headers['x-forwarded-for'] ?? '').split(',').map((entry) => entry.trim());
+
+const isPrivate = (address: string): boolean =>
+  isLoopback(address) || /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|f[cd])/i.test(address);
+
+/** How the proxies in front describe a client, without any address. It tells which number TRUST_PROXY needs. */
+export function describeProxies(req: IncomingMessage, proxies: number): string {
+  const list = forwardedFor(req);
+  const edge = req.headers['cf-connecting-ip'];
+  const kinds = list.map((entry) => `${isPrivate(entry) ? 'private' : 'public'}${entry === edge ? ' (client by Cloudflare)' : ''}`);
+  return `X-Forwarded-For has ${list.length} entries: ${kinds.join(', ')}. TRUST_PROXY=${proxies} reads number ${list.length - proxies + 1}.`;
 }
 
 /** One IPv6 line owns at least a /64, so there the first four groups stand for the client. */

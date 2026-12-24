@@ -40,7 +40,7 @@ WebSocket on the same port. Run `npm run build` once, then `npm start`.
 |---|---|
 | `PORT` | Port to listen on. Default 8787. |
 | `PUBLIC=1` | Never tell a page the addresses of this computer on its own network. |
-| `TRUST_PROXY=1` | Read the player's address from the last `X-Forwarded-For` entry. Needed behind a proxy or on a hosting platform, because sockets, waiting rooms and wrong codes are limited per address. Leave it off without a proxy. |
+| `TRUST_PROXY=1` | How many proxies every player comes through. The player's address is that far from the end of `X-Forwarded-For`. Needed behind a proxy or on a hosting platform, because sockets, waiting rooms and wrong codes are limited per address. The first connection logs what the header looks like, without addresses. Leave it off without a proxy. |
 | `ALLOWED_ORIGINS` | Comma-separated origins, such as `https://play.example.com`, that may connect. Only needed when a proxy changes the `Host` header or the page comes from another address. |
 
 `render.yaml` describes such a host on [Render](https://render.com)'s free plan. That server sleeps after 15 minutes

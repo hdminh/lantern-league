@@ -200,7 +200,7 @@ describe('limits per client address', () => {
   const hello = { v: PROTOCOL, name: 'X', team: TEAMS[0].id, autoSwitch: true };
 
   test('open sockets', async () => {
-    const { url } = await serve({ trustProxy: true });
+    const { url } = await serve({ trustProxy: 1 });
     // The first entry is what a client sent by itself. Changing it must not help.
     const mine = await Promise.all(Array.from({ length: 40 }, (_, i) => open(url, from(`198.51.100.${i}, 203.0.113.7`))));
     await expect(Bot.open(url, from('203.0.113.7'))).rejects.toThrow('429');
@@ -215,7 +215,7 @@ describe('limits per client address', () => {
   });
 
   test('waiting rooms', async () => {
-    const { url, server } = await serve({ trustProxy: true });
+    const { url, server } = await serve({ trustProxy: 1 });
     const hosts = await Promise.all(Array.from({ length: 8 }, () => open(url, from('203.0.113.7'))));
     for (const host of hosts) await host.create();
     const next = await open(url, from('203.0.113.7'));
@@ -245,7 +245,7 @@ describe('limits per client address', () => {
   });
 
   test('wrong codes', async () => {
-    const { url } = await serve({ trustProxy: true });
+    const { url } = await serve({ trustProxy: 1 });
     const code = await (await open(url, from('203.0.113.8'))).create();
     const guesser = await open(url, from('203.0.113.7'));
     for (let i = 0; i < 10; i++) {
@@ -273,14 +273,17 @@ describe('limits per client address', () => {
   });
 
   test('what counts as one client', () => {
-    const key = (remoteAddress: string, forwarded?: string, trust = true) =>
-      clientKey({ socket: { remoteAddress }, headers: { 'x-forwarded-for': forwarded } } as unknown as IncomingMessage, trust);
+    const key = (remoteAddress: string, forwarded?: string, proxies = 1) =>
+      clientKey({ socket: { remoteAddress }, headers: { 'x-forwarded-for': forwarded } } as unknown as IncomingMessage, proxies);
     expect(key('127.0.0.1')).toBeNull();
     expect(key('::ffff:127.0.0.1')).toBeNull();
     expect(key('::ffff:192.168.1.5')).toBe('192.168.1.5');
     expect(key('127.0.0.1', '10.0.0.1, 203.0.113.7')).toBe('203.0.113.7');
-    expect(key('192.168.1.5', '203.0.113.7', false)).toBe('192.168.1.5');
+    expect(key('192.168.1.5', '203.0.113.7', 0)).toBe('192.168.1.5');
     expect(key('192.168.1.5', 'unknown')).toBe('192.168.1.5');
+    // Two proxies in a row, and a client that made up the first entry.
+    expect(key('10.0.0.9', '1.2.3.4, 203.0.113.7, 198.51.100.4', 2)).toBe('203.0.113.7');
+    expect(key('10.0.0.9', '198.51.100.4', 2)).toBe('10.0.0.9');
     // One IPv6 line has a whole /64 to choose from.
     expect(key('::1', '2001:db8:1:2:aaaa::1')).toBe('2001:db8:1:2');
     expect(key('::1', '2001:DB8:1:2::9')).toBe('2001:db8:1:2');
