@@ -46,7 +46,8 @@ where the player will be at the next one, and `steerCarrier` makes him run to me
 - A ball more than 2.3 m away, or about 3.4 m at a sprint, is loose, and anyone may take it. When it is only out of the
   carrier's reach, an opponent who is nearer already takes it.
 - Shielding (`shieldBall`): the sole drags the ball to the side away from the nearest opponent and keeps it there.
-- A kick needs the foot at the ball. A kick asked for while the ball is ahead is played at the next contact.
+- A kick needs the foot at the ball. A kick or a skill move asked for while the ball is ahead is played at the next
+  contact. The move is chosen when the keys go down.
 
 ## First touch (`touchQuality` and `control` in `shared/engine/dribble.ts`)
 
@@ -79,10 +80,11 @@ jog already gives the slow move.
 | Shift + back, running (over 3 m/s) | Cruyff turn |
 | Shift + Z + arrow, not back | Elastico |
 | Shift + Q + arrow, forward or diagonal | Rainbow flick over the defender |
-| S while D is held, ball at the feet | Fake shot. He leaves along the arrows, or straight on |
+| S while D is held, on the ball | Fake shot. He leaves along the arrows, or straight on. D still held from the chase does not count |
 
 In most moves the foot leads the ball. In the knock-on, the stepovers and the feint it rolls freely between touches, and
-the flick sends it through the air. The exit touch has an error like any other touch, larger for hard moves and weak
+the flick sends it through the air, to come down in front of the running player. With a man dead ahead the knock goes past
+him on one side, and it needs room: right in front of him it hits him. The exit touch has an error like any other touch, larger for hard moves and weak
 dribblers. A machine-controlled defender close in front can be wrong-footed. After a move the player needs a moment before
 the next one.
 
@@ -95,7 +97,10 @@ the next one.
 - A pass is led to where the receiver meets it, on the side away from his marker, with a speed he can control. It is played
   harder when the margin is small.
 - A through ball searches the space ahead of each runner. It weighs the margin, the ground gained and the arrows, and takes
-  the best place. The weight of the pass matches his run. It can still be cut out when nothing better is on.
+  the best place. The weight of the pass matches his run, and he takes the ball in his stride.
+- When the ball a human asked for would be cut out, W looks for another depth, then for the other height, then for a safe
+  pass to feet. It can still be cut out when nothing better is on.
+- A header reaches team-mates up to 19 m away.
 - Lofted balls carry backspin and hold up. Crosses swing.
 
 ## Shooting (`shared/engine/kicks.ts`)
@@ -120,3 +125,6 @@ ball over. Z+D swerves, Q+D chips, and the power of a chip decides how far it ca
 4. The save is geometric: the ball must meet the body or the hands. `handsAt()` says where the hands are during a dive. How
    cleanly they meet the ball and how fast it is decide between catch, parry and fingertip. A high ball in a crowd is
    punched. A parry reflects with damping, so rebounds and deflected goals happen.
+5. An attacker who walks the ball into his reach loses it when the keeper is nearer to it.
+6. After a catch in a dive he lies with the ball for about a second before he can play it.
+7. At a penalty he guesses the side and leaves with the kick. The hands go to the height of the ball.
