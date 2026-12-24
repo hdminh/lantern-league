@@ -10,8 +10,9 @@ import type { Through } from './passing.ts';
 import {
   crossBall, crossing, flightTime, laneClear, longMargin, longTo, passMargin, passTo, planThrough, playThrough, startOneTwo, throwTo,
 } from './passing.ts';
+import { path, PATH_DT, PATH_N } from './ball.ts';
 import { angDiff, clamp, dist, gauss, len, lerp, rnd } from './math.ts';
-import { goTo, halt, run } from './movement.ts';
+import { goMeet, goTo, halt, run } from './movement.ts';
 import { keeperAi, keeperOf } from './keeper.ts';
 import { atFeet } from './dribble.ts';
 import { fakeShot, startSkill } from './skills.ts';
@@ -321,7 +322,16 @@ export function receivePoint(p: PlayerState): Meeting {
   const ahead = (p.runX - b.x) * b.vx + (p.runZ - b.z) * b.vz > 0;
   const back = prog(p.side, p.runX) - prog(p.side, m.x);
   if (!ahead || back < 1.5) return m;
-  return { t: Math.max(m.t, 0.3), x: p.runX, z: p.runZ, y: BALL_R };
+  // The ball gets there when it passes the spot.
+  let t = PATH_N - 1;
+  for (let i = 0, least = 1e9; i < PATH_N; i++) {
+    const d = dist(path.x[i], path.z[i], p.runX, p.runZ);
+    if (d < least) {
+      least = d;
+      t = i;
+    }
+  }
+  return { t: Math.max(t * PATH_DT, 0.08), x: p.runX, z: p.runZ, y: BALL_R };
 }
 
 function receive(p: PlayerState): void {
@@ -332,7 +342,7 @@ function receive(p: PlayerState): void {
     run(p, m.x - p.x, m.z - p.z, sprintSpeed(p));
     return;
   }
-  goTo(p, m.x, m.z, sprintSpeed(p), d < 1.5 ? Math.atan2(b.z - p.z, b.x - p.x) : NaN);
+  goMeet(p, m, sprintSpeed(p), d < 1.5 && m.t > 0.31 ? Math.atan2(b.z - p.z, b.x - p.x) : NaN);
 }
 
 /** Depth from the goal line and distance from its middle, counted towards the far side, for the runs into the box. */

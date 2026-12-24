@@ -1,5 +1,5 @@
 import type { PlayerState } from '../types.ts';
-import { Act, DIR_MASK, isSkill } from '../types.ts';
+import { Act, DIR_MASK, isSkill, Key } from '../types.ts';
 import { BALL_R, DT, GOAL_HALF, HX } from '../constants.ts';
 import { ctx, edge, emit, free, info, nearestOpponent, prog, setAct, skill } from './ctx.ts';
 import { ballGap, control, own, REACH } from './dribble.ts';
@@ -122,13 +122,15 @@ export function resolvePokes(): void {
   if (b.owner < 0) return;
   const c = s.players[b.owner];
   if (c.act === Act.GkHold || b.y > 1.2) return;
+  /** Knocked past them on purpose: unless it hits them they have to turn before they can go for it. */
+  const past = c.act === Act.SkillBurst && c.actT < 0.35;
   const mine = ballGap(c);
   const from = c.side === 0 ? 11 : 0;
   for (let i = from; i < from + 11; i++) {
     const q = s.players[i];
     if (q.off || !free(q)) continue;
     const d = ballGap(q);
-    if (d > 0.78) continue;
+    if (d > (past ? 0.42 : 0.78)) continue;
     if (mine > REACH - 0.05 && d < mine - 0.2) {
       s.stats[q.side].tackles++;
       emit('tackle', q.side, i, 0.25);
@@ -169,13 +171,15 @@ export function resolveLoose(px: number, py: number, pz: number): void {
   let score = 1e9;
   const speed = len(b.vx, b.vz);
   const kickTick = s.tick - Math.round(b.kickT / DT);
+  /** Just flicked up over the opponents. Until it comes down behind them they can only watch. */
+  const flicked = b.lastTouch >= 0 && b.kickT < 0.4 && s.players[b.lastTouch].act === Act.SkillFlick;
   for (const p of s.players) {
     if (p.off || p.id === b.noTouch) continue;
     const mineLast = b.lastTouch >= 0 && s.players[b.lastTouch].side === p.side;
     // Inside his box a keeper uses his hands, see keeper.ts. Only a pass back has to be played with the foot.
     if (p.slot === 0 && inOwnBox(p, b.x, b.z) && !(mineLast && b.kind === 'pass')) continue;
     if (!free(p) && p.act !== Act.Kick && p.act !== Act.Stumble && p.act !== Act.Slide && p.act !== Act.StandTackle) continue;
-    if (b.y > 2.45) continue;
+    if (b.y > 2.45 || (flicked && !mineLast)) continue;
     const d = segDist(p.x, p.z, px, pz, b.x, b.z);
     const body = d < BODY + BALL_R && Math.min(b.y, py) < 1.8 && speed > 8;
     if (!body) {
@@ -187,8 +191,8 @@ export function resolveLoose(px: number, py: number, pz: number): void {
         const react = clamp(0.42 + edge(p.side) + (info(p).ratings.defending - 60) * 0.006 + b.kickT * 0.5 - (rel - 11) * 0.018, 0.12, 0.95);
         if (rnd(cfg.seed, kickTick, p.id, 31) > react) continue;
       }
-      // With nobody near him the receiver lets a high pass drop.
-      if (b.target === p.id && b.y > 1.4 && b.vy < 0 && s.sides[p.side].chargeKey === 0 && nearestOpponent(p).d > 2.8) continue;
+      // With nobody near him the receiver lets a high pass drop, and always a ball he flicked up himself.
+      if (b.target === p.id && b.y > 1.4 && b.vy < 0 && s.sides[p.side].chargeKey === 0 && (b.lastTouch === p.id || nearestOpponent(p).d > 2.8)) continue;
       // Shots of the own side are left alone.
       if (mineLast && b.shooter >= 0 && b.kind !== 'touch' && speed > 12) continue;
     }
@@ -238,7 +242,7 @@ function touch(p: PlayerState): void {
   }
 
   // A kick the human already asked for is played first time.
-  if (cfg.control[p.side] === 'human' && m.buffer.key !== 0 && m.buffer.t > 0 && rel < 26) {
+  if (cfg.control[p.side] === 'human' && m.buffer.key !== 0 && m.buffer.key !== Key.Skill && m.buffer.t > 0 && rel < 26) {
     const k = m.buffer;
     const { key, charge, mods, dir } = k;
     k.key = 0;

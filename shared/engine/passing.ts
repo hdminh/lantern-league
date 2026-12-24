@@ -117,7 +117,7 @@ function loftMargin(tx: number, tz: number, t: number, enough = -3): number {
 type PickMode = 'pass' | 'long';
 
 /** Team-mate that best fits an aim direction and the power used. */
-export function pickMate(p: PlayerState, dir: number, aimed: boolean, power: number, mode: PickMode): PlayerState | null {
+export function pickMate(p: PlayerState, dir: number, aimed: boolean, power: number, mode: PickMode, far = 99): PlayerState | null {
   const { s } = ctx;
   const b = s.ball;
   const want = mode === 'long' ? lerp(18, 58, power) : lerp(7, 34, power);
@@ -129,7 +129,7 @@ export function pickMate(p: PlayerState, dir: number, aimed: boolean, power: num
     const m = s.players[i];
     if (m === p || m.off || m.act === Act.Down) continue;
     const d = dist(b.x, b.z, m.x, m.z);
-    if (d < 2.5 || (mode === 'long' && d < 11)) continue;
+    if (d < 2.5 || d > far || (mode === 'long' && d < 11)) continue;
     const off = Math.abs(angDiff(Math.atan2(m.z - b.z, m.x - b.x), dir));
     if (off > (aimed ? 0.95 : 1.5)) continue;
     let cost = off * (aimed ? 2.1 : 0.7) + Math.abs(d - want) * (power < 0.25 ? 0.018 : 0.032);
@@ -266,6 +266,9 @@ export interface ThroughWish {
   mate?: PlayerState;
 }
 
+/** With less time to spare than this an opponent will get to the ball first. */
+export const CUT = 0.05;
+
 const LEADS = [3.5, 6, 9, 12, 15.5, 19.5, 24];
 const TURNS = [0, 0.3, -0.3, 0.65, -0.65];
 
@@ -324,7 +327,7 @@ function planFor(p: PlayerState, m: PlayerState, w: ThroughWish): Through | null
       margin -= late;
       const slack = Math.max(0, t - run);
       const score = clamp(margin, -1.2, 0.9) * 1.5 + clamp((prog(p.side, x) - u) / 24, 0, 1) * 0.55 - Math.abs(z) * 0.006
-        - Math.abs(turn) * 0.12 - slack * 0.45 - off * 0.9 - (w.power < 0 ? 0 : Math.abs(lead - lerp(4, 20, w.power)) * 0.05);
+        - Math.abs(turn) * 0.12 - slack * 0.45 - off * 0.9 - (margin < CUT ? 1.2 : 0) - (w.power < 0 ? 0 : Math.abs(lead - lerp(4, 20, w.power)) * 0.05);
       if (!best || score > best.score) best = { mate: m, x, z, run, v, lofted: w.lofted, margin, score };
     }
   }

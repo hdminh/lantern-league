@@ -130,6 +130,6 @@ export function autoSwitch(side: Side, lost: boolean): void {
   const margin = lost ? 0.15 : 0.4;
   if (defendTime(me) - defendTime(s.players[best]) > margin) {
     take(side, best);
-    m.lockT = 0.35;
+    m.lockT = 0.75;
   }
 }

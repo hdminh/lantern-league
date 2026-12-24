@@ -38,9 +38,9 @@ function row(side: Side): number {
   const { control, difficulty } = ctx.cfg;
   return control[side] === 'human' || (side === 0 && control[1] === 'ai') ? 3 : difficulty;
 }
-const SPEED = [0.83, 0.95, 1.04, 1];
-const ERROR = [2.2, 1.3, 0.78, 1];
-const EDGE = [-0.24, -0.08, 0.06, 0];
+const SPEED = [0.83, 0.905, 1.02, 1];
+const ERROR = [2.2, 1.6, 0.85, 1];
+const EDGE = [-0.24, -0.1, 0.03, 0];
 /** Multiplies aim error. */
 export const aimError = (side: Side): number => ERROR[row(side)];
 /** Added to interception, tackle and save chances. */
@@ -61,6 +61,10 @@ export function jogSpeed(p: PlayerState, onBall = false): number {
   const r = info(p).ratings;
   return (4.9 + ((r.pace - 40) / 59) * 0.9) * (onBall ? 0.95 : 1);
 }
+
+/** A keeper who caught the ball in a dive needs this long to get up with it. */
+export const LIE_TIME = 1.1;
+export const lying = (p: PlayerState): boolean => p.act === Act.GkHold && p.actPow === 1 && p.actT < LIE_TIME;
 
 export const free = (p: PlayerState): boolean => !p.off && (p.act === Act.Move || p.act === Act.Trap || p.actT >= p.actDur);
 

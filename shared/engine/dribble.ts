@@ -1,12 +1,13 @@
-import type { PlayerState } from '../types.ts';
+import type { ActCode, PlayerState } from '../types.ts';
 import { Act, DIR_MASK, isSkill, Key } from '../types.ts';
 import { BALL_R, DT, HX } from '../constants.ts';
 import { carryOn } from './ai.ts';
 import { buildPath, rollAfter, rollSpin, rollTo } from './ball.ts';
-import { aimError, ctx, emit, free, info, jogSpeed, nearestOpponent, prog, setAct, sprintSpeed } from './ctx.ts';
+import { aimError, ctx, emit, free, info, jogSpeed, lying, nearestOpponent, prog, setAct, sprintSpeed } from './ctx.ts';
 import { bitsToDir, dropBuffer, humanKick, isPass, pressure, slip, touched } from './kicks.ts';
 import { angDiff, clamp, dist, len, lerp } from './math.ts';
 import { halt, intents, run } from './movement.ts';
+import { startMove } from './skills.ts';
 
 /** A foot gets to a ball this close. */
 export const REACH = 0.95;
@@ -19,7 +20,7 @@ export const ballGap = (p: PlayerState): number => dist(p.x, p.z, ctx.s.ball.x, 
 export function atFeet(p: PlayerState): boolean {
   const b = ctx.s.ball;
   if (b.owner !== p.id) return false;
-  if (p.act === Act.GkHold) return true;
+  if (p.act === Act.GkHold) return !lying(p);
   return b.noTouch !== p.id && ballGap(p) < REACH + (kickAsked(p) ? 0.35 : 0.1) && b.y < 1.9;
 }
 
@@ -198,6 +199,7 @@ export function shieldBall(p: PlayerState): boolean {
   if (!o || d > 4 || d < 0.05) return false;
   draw(p, ((p.x - o.x) / d) * 0.52, ((p.z - o.z) / d) * 0.52, 9);
   ctx.s.ball.lastTouch = p.id;
+  newBall(p);
   return true;
 }
 
@@ -211,7 +213,8 @@ export function dribble(p: PlayerState): void {
     lose(p, true);
     return;
   }
-  if (!free(p)) return;
+  const inHands = p.act === Act.GkHold;
+  if (!free(p) && !inHands) return;
   const m = s.sides[p.side];
   const human = cfg.control[p.side] === 'human' && m.active === p.id;
   if (human && m.buffer.key !== 0 && atFeet(p)) {
@@ -219,9 +222,15 @@ export function dribble(p: PlayerState): void {
     const { key, charge, mods, dir } = m.buffer;
     m.buffer.key = 0;
     m.buffer.t = 0;
-    humanKick(p, key, charge, mods, dir);
+    if (key !== Key.Skill) humanKick(p, key, charge, mods, dir);
+    else if (!inHands) {
+      const d = bitsToDir(dir);
+      // For a skill key the charge holds the move. He may have turned since, so it is not chosen again.
+      startMove(p, charge as ActCode, d.any ? Math.atan2(d.z, d.x) : p.heading);
+    }
     return;
   }
+  if (inHands) return;
   if (gap > REACH + (turning(wish) ? 0.35 : 0) || b.y > 0.8 || b.noTouch === p.id || p.touchT < QUICKEST) return;
   const bv = len(b.vx, b.vz);
   let due = p.touchT >= p.touchDur;
@@ -234,6 +243,7 @@ export function dribble(p: PlayerState): void {
   if (p.stance === 1) due ||= gap > 0.75;
   if (!due) return;
   if (wish.v <= 0.5 && bv <= 0.45 && gap <= 0.75) return;
+  newBall(p);
   const plan = planTouch(p, wish.v);
   if (turn > 0.9) plan.t *= 0.8;
   const spread = 0.035 + v * 0.006 + Math.min(turn, 2.2) * 0.045 + pressure(p) * 0.045 + Math.max(0, gap - 0.7) * 0.25;
@@ -241,6 +251,16 @@ export function dribble(p: PlayerState): void {
 }
 
 /* ---------------- first touch ---------------- */
+
+/** A touch by p ends the shot that the ball was. */
+export function newBall(p: PlayerState): void {
+  const { s } = ctx;
+  const b = s.ball;
+  if (b.shooter < 0) return;
+  // Stopping a shot from behind the own goal line drags the ball in. That stays the shooter's goal.
+  const behind = -Math.min(prog(p.side, p.x), prog(p.side, b.x)) > HX - 0.3;
+  if (!behind || s.players[b.shooter].side === p.side) b.shooter = -1;
+}
 
 /** Make p the player in charge. The ball itself does not change. */
 export function own(p: PlayerState): void {
@@ -253,9 +273,7 @@ export function own(p: PlayerState): void {
   b.target = -1;
   b.kind = 'none';
   b.offside = 0;
-  // Stopping a shot from behind the own goal line drags the ball in. That stays the shooter's goal.
-  const behind = -Math.min(prog(p.side, p.x), prog(p.side, b.x)) > HX - 0.3;
-  if (!behind || b.shooter < 0 || s.players[b.shooter].side === p.side) b.shooter = -1;
+  newBall(p);
   b.noTouch = -1;
   dropBuffer(p);
   p.runT = 0;
@@ -295,12 +313,14 @@ function touchWish(p: PlayerState): Wish {
   const m = s.sides[p.side];
   if (cfg.control[p.side] === 'human' && m.active === p.id) {
     // Arrows still held from aiming the pass say nothing about this touch.
-    const on = m.prevHeld & ~m.latch;
-    if ((on & Key.Shield) !== 0) return { x: 0, z: 0, v: 0 };
-    const d = bitsToDir(on & DIR_MASK);
-    if (d.any) return { x: d.x, z: d.z, v: (on & Key.Sprint) !== 0 ? sprintSpeed(p, true) : jogSpeed(p, true) };
+    const keys = m.prevHeld & ~m.latch;
+    if ((keys & Key.Shield) !== 0) return { x: 0, z: 0, v: 0 };
+    const d = bitsToDir(keys & DIR_MASK);
+    if (d.any) return { x: d.x, z: d.z, v: (keys & Key.Sprint) !== 0 ? sprintSpeed(p, true) : jogSpeed(p, true) };
     const v = len(p.vx, p.vz);
-    return v > 2.5 ? { x: p.vx / v, z: p.vz / v, v: v * 0.6 } : { x: 0, z: 0, v: 0 };
+    // A man who ran onto a through ball goes on with it.
+    const on = s.ball.kind === 'through' || s.ball.kind === 'loftThrough' ? 0.92 : 0.6;
+    return v > 2.5 ? { x: p.vx / v, z: p.vz / v, v: v * on } : { x: 0, z: 0, v: 0 };
   }
   if (p.slot === 0) return { x: s.attack[p.side], z: 0, v: 1.5 };
   carryOn(p, nearestOpponent(p).d);
@@ -318,7 +338,10 @@ export function control(p: PlayerState): void {
   const rel = len(inX, inZ);
   const { y } = b;
   const w = touchWish(p);
+  const { shooter } = b;
   own(p);
+  // A shot that slips through this touch is still the shooter's. The next touch makes it a new ball.
+  if (shooter >= 0 && s.players[shooter].side !== p.side) b.shooter = shooter;
   const kick = s.sides[p.side];
   const human = ctx.cfg.control[p.side] === 'human' && kick.active === p.id;
   // The push that a perfect touch would give.

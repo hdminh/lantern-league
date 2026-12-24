@@ -160,8 +160,10 @@ export function step(cfg: MatchConfig, s: GameState, inputs: readonly [number, n
   checkBounds(px, py, pz);
   if (s.phase === 'play') resolveTackles();
   if (s.phase === 'play') resolvePokes();
-  if (s.phase === 'play' && b.owner >= 0) dribble(s.players[b.owner]);
-  else if (s.phase === 'play' && !resolveKeepers(px, py, pz)) resolveLoose(px, py, pz);
+  if (s.phase === 'play' && !resolveKeepers(px, py, pz)) {
+    if (b.owner >= 0) dribble(s.players[b.owner]);
+    else resolveLoose(px, py, pz);
+  }
   tickClock();
 
   const own = ownerSide();

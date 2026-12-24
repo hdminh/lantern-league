@@ -5,7 +5,7 @@ import { aimAt, buildPath, kickSpin, rollSpeed, rollSpin } from './ball.ts';
 import { aimError, ctx, emit, info, jogSpeed, nearestOpponent, prog, setAct } from './ctx.ts';
 import { angDiff, clamp, dist, gauss, len, lerp } from './math.ts';
 import {
-  crossBall, crossing, flightTime, laneClear, longTo, passTo, pickMate, planThrough, playThrough, startOneTwo, throwTo,
+  crossBall, crossing, CUT, flightTime, laneClear, longTo, passMargin, passTo, pickMate, planThrough, playThrough, startOneTwo, throwTo,
 } from './passing.ts';
 
 const PASSES: readonly KickKind[] = ['pass', 'through', 'loftThrough', 'long', 'cross', 'throw', 'header'];
@@ -318,7 +318,8 @@ export function humanKick(p: PlayerState, key: number, power: number, mods: numb
   }
   if (b.y > 1.15 && !thrown) {
     // Aerial ball: nod it on instead of playing it with the foot.
-    const m = pickMate(p, dir, d.any, power * 0.5, 'pass');
+    // A head cannot send it any further than this.
+    const m = pickMate(p, dir, d.any, power * 0.5, 'pass', 19);
     const tx = m ? m.x + m.vx * 0.5 : p.x + Math.cos(dir) * 10;
     const tz = m ? m.z + m.vz * 0.5 : p.z + Math.sin(dir) * 10;
     loft(p, tx, tz, clamp(dist(b.x, b.z, tx, tz) / 13, 0.45, 1.2), 'header', m ? m.id : -1, 0.4);
@@ -338,8 +339,17 @@ export function humanKick(p: PlayerState, key: number, power: number, mods: numb
     return;
   }
   if (key === Key.Through && !(mods & Key.ModZ)) {
-    const plan = planThrough(p, { dir: d.any ? dir : NaN, power, lofted: (mods & Key.ModQ) !== 0 });
-    if (plan) {
+    const ask = { dir: d.any ? dir : NaN, power, lofted: (mods & Key.ModQ) !== 0 };
+    let plan = planThrough(p, ask);
+    // It would be cut out there. Look for another depth, then over their heads instead of between them, or the reverse.
+    for (const lofted of [ask.lofted, !ask.lofted]) {
+      if (plan && plan.margin > CUT) break;
+      const other = planThrough(p, { ...ask, power: -1, lofted });
+      if (other && (!plan || other.margin > Math.max(plan.margin, CUT))) plan = other;
+    }
+    // Still nothing on: to feet, if at least that is safe.
+    const mate = plan && plan.margin <= CUT ? pickMate(p, dir, d.any, power, 'pass') : null;
+    if (plan && !(mate && passMargin(p, mate, power) > Math.max(plan.margin, CUT))) {
       playThrough(p, plan);
       return;
     }

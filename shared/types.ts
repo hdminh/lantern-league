@@ -76,7 +76,7 @@ export const Act = {
   ThrowRelease: 15,
   Celebrate: 16,
   Dejected: 17,
-  Trap: 18, // first touch, does not stop the player; ball height in actPow: 0 ground, 0.5 chest, 1 head
+  Trap: 18, // first touch, does not stop the player; ball height in actPow: 0 foot, 0.5 thigh, 1 chest
   SkillOver: 19, // stepovers around a slow ball
   SkillRoll: 20, // sideways from one foot to the other
   SkillElastico: 21, // out with the outside of the foot, back in with the inside

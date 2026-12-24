@@ -133,6 +133,9 @@ const nearGoal = (y: number, z: number): boolean => Math.abs(z) < GOAL_HALF + 0.
 /** Speed of quick side steps, square to the ball. */
 const SHUFFLE = 3.4;
 
+/** The hands must be nearer to a ball at an attacker's feet by this much. */
+const OFF_FOOT = 0;
+
 /** How long a keeper without a chosen side stays put after a penalty is struck. */
 const STAY_TIME = 0.7;
 
@@ -278,7 +281,11 @@ export function resolveKeepers(px: number, py: number, pz: number): boolean {
     if (p.off || b.noTouch === p.id || !inOwnBox(p, b.x, b.z)) continue;
     if (Math.abs(p.x - b.x) > 2.2 || Math.abs(p.z - b.z) > 3) continue;
     const mineLast = b.lastTouch >= 0 && s.players[b.lastTouch].side === side;
-    if (b.owner >= 0) continue;
+    if (b.owner >= 0) {
+      // He takes the ball off the attacker's foot when he is nearer to it.
+      const c = s.players[b.owner];
+      if (c.side === side || dist(c.x, c.z, b.x, b.z) < dist(p.x, p.z, b.x, b.z) + OFF_FOOT) continue;
+    }
     // A pass back may not be handled, see resolveLoose.
     if (mineLast && b.kind === 'pass') continue;
     const diving = p.act === Act.GkDive && p.actT < 0.95;
@@ -331,7 +338,7 @@ function meetBall(p: PlayerState, clean: number, diving: boolean, along: number,
     own(p);
     if (!diving) setAct(p, Act.GkHold, 99);
     else {
-      // He lands with it and gets up, see index.ts.
+      // He lands with it and gets up, see LIE_TIME.
       setAct(p, Act.GkHold, 99);
       p.actPow = 1;
     }
@@ -381,6 +388,12 @@ export function penaltyDive(side: Side, choice: number): void {
     const g = rnd(cfg.seed, s.tick, k.id, 140);
     z = g < read ? real : Math.floor(rnd(cfg.seed, s.tick, k.id, 141) * 3) - 1;
   } else if (choice === 0) k.coolT = STAY_TIME;
-  if (z !== 0) setAct(k, Act.GkDive, 1.2, z > 0 ? Math.PI / 2 : -Math.PI / 2, 0.3);
+  if (z === 0) return;
+  // The side is a guess. The height is not: the hands go for the ball once it is on its way.
+  const t = crossTime(k.x);
+  const y = t < 0 ? 0.7 : sample(path.y, t) + slip(k, 66) * 0.3;
+  setAct(k, Act.GkDive, 1.2, z > 0 ? Math.PI / 2 : -Math.PI / 2, clamp(y / GOAL_H, 0.05, 1));
+  // He leaves with the kick, not after it.
+  k.actT = DIVE_LOAD;
 }
 

@@ -6,9 +6,9 @@ import { ctx, free, hasBall, jogSpeed, meet, other, passInFlight, sprintSpeed } 
 import { atFeet } from './dribble.ts';
 import { bitsToDir, humanKick } from './kicks.ts';
 import { angDiff, dist, len } from './math.ts';
-import { goTo, halt, run } from './movement.ts';
+import { goMeet, goTo, halt, run } from './movement.ts';
 import { isRestart, takerReady, walkToLine } from './rules.ts';
-import { fakeShot, startSkill } from './skills.ts';
+import { fakeShot, skillFor, startSkill } from './skills.ts';
 import { switchNext, switchToward } from './switching.ts';
 
 const KICKS = [Key.Pass, Key.Long, Key.Through, Key.Shoot] as const;
@@ -85,14 +85,22 @@ export function humanTick(side: Side, input: number): HumanTick {
     }
     if (m.chargeKey !== 0) {
       m.chargeMods |= on & MODS;
-      if (m.chargeKey === Key.Shoot && (press & Key.Pass) !== 0 && atFeet(me) && free(me) && me.act !== Act.GkHold) {
-        // Pass during the wind-up: he pulls out of the shot.
-        m.chargeKey = 0;
-        m.charge = 0;
-        m.latch |= Key.Shoot | Key.Pass;
-        const d = bitsToDir(held);
-        fakeShot(me, d.any ? Math.atan2(d.z, d.x) : me.heading);
-        return out;
+      if (m.chargeKey === Key.Shoot && (press & Key.Pass) !== 0 && s.ball.owner === me.id && free(me)) {
+        if ((m.defKeys & Key.Shoot) !== 0) {
+          // D is still down from chasing the ball, so this is just a pass.
+          m.latch |= Key.Shoot;
+          m.chargeKey = Key.Pass;
+          m.charge = 0;
+        } else if ((held & Key.Shoot) !== 0) {
+          // Pass during the wind-up: he pulls out of the shot.
+          m.chargeKey = 0;
+          m.charge = 0;
+          m.latch |= Key.Shoot | Key.Pass;
+          const d = bitsToDir(held);
+          if (atFeet(me)) fakeShot(me, d.any ? Math.atan2(d.z, d.x) : me.heading);
+          else Object.assign(m.buffer, { key: Key.Skill, charge: Act.SkillFake, mods: 0, dir: held & DIR_MASK, t: 0.6 });
+          return out;
+        }
       }
       if ((held & m.chargeKey) !== 0) m.charge = Math.min(1, m.charge + DT / CHARGE_TIME);
       if ((up & m.chargeKey) !== 0) release(side, me, held & DIR_MASK);
@@ -210,9 +218,12 @@ function attackControl(me: PlayerState, held: number, press: number, on: number)
   const onBall = s.ball.owner === me.id;
   me.stance = onBall && (on & Key.Shield) !== 0 && me.act !== Act.GkHold ? 1 : 0;
 
-  if (onBall && atFeet(me) && (on & Key.Skill) !== 0 && d.any && me.coolT <= 0 && free(me) && me.act !== Act.GkHold) {
-    // Either key may come second: Shift then arrow, or arrow then Shift.
-    if ((press & (Key.Skill | DIR_MASK)) !== 0) startSkill(me, Math.atan2(d.z, d.x), on & MODS);
+  // Either key may come second: Shift then arrow, or arrow then Shift.
+  if (onBall && (on & Key.Skill) !== 0 && d.any && (press & (Key.Skill | DIR_MASK)) !== 0 && me.coolT <= 0 && free(me)) {
+    const dir = Math.atan2(d.z, d.x);
+    if (atFeet(me)) startSkill(me, dir, on & MODS);
+    // The ball is rolling ahead. The move starts when he gets to it.
+    else Object.assign(s.sides[me.side].buffer, { key: Key.Skill, charge: skillFor(me, dir, on & MODS), mods: 0, dir: held & DIR_MASK, t: 0.6 });
   }
 
   if (!onBall && passInFlight(me.side)) {
@@ -243,7 +254,7 @@ function receiveAssist(me: PlayerState, d: { x: number; z: number; any: boolean 
   const agree = aiming || soon || !d.any || gap < 0.6 || Math.abs(angDiff(Math.atan2(d.z, d.x), Math.atan2(dz, dx))) < 1.25;
   if (agree) {
     if (gap < 0.5 && !d.any) halt(me, Math.atan2(b.z - me.z, b.x - me.x));
-    else goTo(me, m.x, m.z, sprintSpeed(me));
+    else goMeet(me, m, sprintSpeed(me));
   } else run(me, d.x, d.z, (on & Key.Sprint) !== 0 ? sprintSpeed(me) : jogSpeed(me));
 }
 

@@ -1,7 +1,7 @@
 import type { PlayerState } from '../types.ts';
 import { Act, isSkill } from '../types.ts';
 import { BOX_X, BOX_Z, DT, HX, HZ } from '../constants.ts';
-import { ctx, info } from './ctx.ts';
+import { ctx, info, lying } from './ctx.ts';
 import { DIVE_LOAD, diveSpeed } from './keeper.ts';
 import { angDiff, clamp, len } from './math.ts';
 import { skillBody } from './skills.ts';
@@ -41,6 +41,19 @@ export function goTo(p: PlayerState, tx: number, tz: number, v: number, face = N
   const d = len(dx, dz);
   if (d < 0.12) halt(p, face);
   else run(p, dx, dz, Math.min(v, d * 3.2), face);
+}
+
+/**
+ * Run to where the ball will be in t seconds. A man who runs the way the ball goes does not brake for one that is about to
+ * be there, he takes it in his stride. Coming to meet it he slows down as usual.
+ */
+export function goMeet(p: PlayerState, m: { x: number; z: number; t: number }, top: number, face = NaN): void {
+  const b = ctx.s.ball;
+  const dx = m.x - p.x;
+  const dz = m.z - p.z;
+  const d = len(dx, dz);
+  if (d < 0.12 || dx * b.vx + dz * b.vz <= 0) goTo(p, m.x, m.z, top, face);
+  else run(p, dx, dz, Math.min(top, d / clamp(m.t, 0.08, 0.31)), face);
 }
 
 export function movePlayer(p: PlayerState, i: Intent): void {
@@ -98,8 +111,14 @@ export function movePlayer(p: PlayerState, i: Intent): void {
         face = p.heading;
         break;
       case Act.GkHold:
-        wx *= 0.55;
-        wz *= 0.55;
+        if (lying(p)) {
+          wx = wz = 0;
+          accel = 9;
+          face = p.heading;
+        } else {
+          wx *= 0.55;
+          wz *= 0.55;
+        }
         break;
       case Act.Stumble:
       case Act.Down:

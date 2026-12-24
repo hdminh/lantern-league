@@ -1,10 +1,11 @@
 import type { ActCode, PlayerState } from '../types.ts';
 import { Act, Key } from '../types.ts';
 import { DT } from '../constants.ts';
-import { ctx, edge, emit, info, setAct, sprintSpeed } from './ctx.ts';
-import { ballGap, clumsy, draw, lose, REACH, tap } from './dribble.ts';
+import { buildPath } from './ball.ts';
+import { ctx, edge, emit, info, jogSpeed, nearestOpponent, setAct, sprintSpeed } from './ctx.ts';
+import { ballGap, clumsy, draw, lose, newBall, REACH, tap } from './dribble.ts';
 import { dropBuffer, judgeOffside, touched } from './kicks.ts';
-import { angDiff, dist, len, lerp, rnd } from './math.ts';
+import { angDiff, clamp, dist, len, lerp, rnd } from './math.ts';
 
 interface Move {
   dur: number;
@@ -29,20 +30,32 @@ const MOVES: Partial<Record<ActCode, Move>> = {
   [Act.SkillFake]: { dur: 0.42, risk: 0.05, trick: 0.42, rest: 0.9 },
 };
 
+/** Seconds until a flicked ball is down at the height of the thigh again. */
+const AIR = 1.08;
+
 /** Which move the keys mean at this speed and angle. */
 function choose(rel: number, v: number, mods: number): ActCode {
   if ((mods & Key.ModQ) !== 0 && rel < 1.6) return Act.SkillFlick;
   if ((mods & Key.ModZ) !== 0 && rel < 1.95) return Act.SkillElastico;
-  if (rel < 0.65) return v > 5.5 ? Act.SkillBurst : Act.SkillOver;
+  // Halfway between straight on and a diagonal. The body is never quite in line with the arrows.
+  if (rel < 0.42) return v > 5.5 ? Act.SkillBurst : Act.SkillOver;
   if (rel < 1.2) return Act.SkillStep;
   if (rel < 2.3) return v > 4.2 ? Act.SkillSpin : Act.SkillRoll;
   return v > 3 ? Act.SkillCruyff : Act.SkillDrag;
 }
 
-/** Begin a skill move towards a direction. mods may hold Q or Z. */
+/** The move that the keys mean for this player now. mods may hold Q or Z. */
+export const skillFor = (p: PlayerState, dir: number, mods = 0): ActCode =>
+  choose(Math.abs(angDiff(dir, p.heading)), len(p.vx, p.vz), mods);
+
+/** Begin a skill move towards a direction. */
 export function startSkill(p: PlayerState, dir: number, mods = 0): void {
-  const turn = angDiff(dir, p.heading);
-  begin(p, choose(Math.abs(turn), len(p.vx, p.vz), mods), dir, turn);
+  startMove(p, skillFor(p, dir, mods), dir);
+}
+
+/** Begin a move that was chosen before, see the buffer of a side. */
+export function startMove(p: PlayerState, act: ActCode, dir: number): void {
+  begin(p, act, dir, angDiff(dir, p.heading));
 }
 
 /** Pull out of a shot and take the ball past the man who throws himself in front of it. */
@@ -60,12 +73,24 @@ function begin(p: PlayerState, act: ActCode, dir: number, turn: number): void {
   if (act === Act.SkillBurst) knock(p, dir);
 }
 
-/** Knock the ball well ahead and run after it. */
-function knock(p: PlayerState, dir: number): void {
+/** Knock the ball well ahead and run after it. With a man right in the way it goes past him on the open side. */
+function knock(p: PlayerState, to: number): void {
+  let dir = to;
+  const { d, o } = nearestOpponent(p);
+  if (o && d < 4) {
+    const off = angDiff(Math.atan2(o.z - p.z, o.x - p.x), to);
+    const need = Math.asin(Math.min(1, 0.85 / Math.max(d, 1)));
+    if (Math.abs(off) < need) {
+      // Dead ahead there is no open side, so the foot decides.
+      const past = Math.abs(off) < 0.06 ? p.foot : -Math.sign(off);
+      dir = to + off + past * Math.min(need, 0.5);
+      p.actDir = dir;
+    }
+  }
   const x = Math.cos(dir);
   const z = Math.sin(dir);
   const v = sprintSpeed(p) * 1.02;
-  tap(p, { x, z, v }, { t: 0.85, lead: 0.95 }, { x, z }, MOVES[Act.SkillBurst]!.risk * clumsy(p));
+  tap(p, { x, z, v }, { t: 1.05, lead: 2.2 }, { x, z }, MOVES[Act.SkillBurst]!.risk * clumsy(p));
 }
 
 /** Velocity of the body during a move, as speed along the heading of the move and the way he faces. */
@@ -113,6 +138,7 @@ export function skillBody(p: PlayerState): { dir: number; v: number; accel: numb
 export function skillBall(p: PlayerState): boolean {
   const { s } = ctx;
   const b = s.ball;
+  newBall(p);
   const move = MOVES[p.act]!;
   const t = p.actT;
   const u = Math.min(1, t / p.actDur);
@@ -137,6 +163,8 @@ export function skillBall(p: PlayerState): boolean {
       }
       return false;
     case Act.SkillStep:
+      // The ball comes along for the drop of the shoulder.
+      if (at(0.02)) tap(p, { x: fx, z: fz, v: 3.2 }, { t: 0.16, lead: 0.55 }, { x: fx, z: fz }, 0.03 * clumsy(p));
       if (at(0.17)) leave(6.2);
       return false;
     case Act.SkillRoll:
@@ -170,7 +198,13 @@ export function skillBall(p: PlayerState): boolean {
         return true;
       }
       if (at(0.22)) {
-        const v = Math.max(5.6, len(p.vx, p.vz) * 0.95 + 0.6);
+        // It comes down in front of him, one step ahead of the pace he will have by then.
+        const m = s.sides[p.side];
+        const hurry = ctx.cfg.control[p.side] !== 'human' || m.active !== p.id || (m.prevHeld & Key.Sprint) !== 0;
+        const top = sprintSpeed(p);
+        const start = clamp((top - len(p.vx, p.vz)) / 22, 0, 0.2);
+        const path = top * (0.33 - start) + (hurry ? top : jogSpeed(p) + 0.5) * (AIR - 0.33);
+        const v = (path + (p.x - b.x) * x + (p.z - b.z) * z + 0.35) / AIR;
         const e = move.risk * clumsy(p);
         const a = p.actDir + (rnd(ctx.cfg.seed, b.touches, p.id, 81) - 0.5) * 2 * e;
         judgeOffside(p);
@@ -179,10 +213,11 @@ export function skillBall(p: PlayerState): boolean {
         b.lastTouch = p.id;
         b.vx = Math.cos(a) * v;
         b.vz = Math.sin(a) * v;
-        b.vy = 5.3 + (rnd(ctx.cfg.seed, b.touches, p.id, 82) - 0.5) * 6 * e;
+        b.vy = 5.9 + (rnd(ctx.cfg.seed, b.touches, p.id, 82) - 0.5) * 4 * e;
         b.noTouch = p.id;
         b.noTouchT = 0.5;
         touched(p);
+        buildPath(b);
         emit('touch', p.side, p.id, 0.7);
       }
       return false;
